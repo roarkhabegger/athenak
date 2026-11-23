@@ -1,8 +1,11 @@
+# craw test 5: Gaussian CR injection, streaming-dominated.
+# Bx = 10, chi = 2.4e7, impulse = gauss
+
 <comment>
-problem   = craw CR top-hat heating (test 3)
+problem   = craw Gaussian, streaming-dominated (test 5)
 
 <job>
-basename  = craw_test3_heating_tophat
+basename  = craw5_str_gaus
 
 <mesh>
 nghost    = 3
@@ -53,17 +56,18 @@ atol      = 1.0e-8
 rtol      = 1.0e-6
 efloor    = 1.0e-12
 wfloor    = 1.0e-12
-T_gas     = 1.0e4
+chi       = 2.4e7
+alpha     = 7.8e2
 
 <problem>
 pgen_name = craw_gaussian
 rho       = 1.0
 vx        = 0.0
-Bx        = 1.0
+Bx        = 10.0
 pgas      = 1.0
-bkg       = 1.0e-6
+bkg       = 1.0
 bkgw      = 1.0e-6
-impulse   = 2
+impulse   = 1
 amp       = 1.0
 x0        = 0.5
 sigma     = 0.1

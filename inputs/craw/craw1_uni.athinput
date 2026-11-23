@@ -1,12 +1,15 @@
+# craw test 1: uniform 1-D background, periodic.
+# vx = 0.5, Bx = 1, chi = 2.4e8, impulse = none
+
 <comment>
-problem   = craw Gaussian streaming limit (test 5)
+problem   = craw uniform background (test 1)
 
 <job>
-basename  = craw_test5_gauss_streaming
+basename  = craw1_uni
 
 <mesh>
 nghost    = 3
-nx1       = 128
+nx1       = 64
 x1min     = 0.0
 x1max     = 1.0
 ix1_bc    = periodic
@@ -25,7 +28,7 @@ ix3_bc    = periodic
 ox3_bc    = periodic
 
 <meshblock>
-nx1       = 128
+nx1       = 64
 nx2       = 1
 nx3       = 1
 
@@ -34,7 +37,7 @@ evolution  = dynamic
 integrator = rk2
 cfl_number = 0.3
 nlim       = -1
-tlim       = 0.5
+tlim       = 0.1
 ndiag      = 1
 
 <mhd>
@@ -46,27 +49,25 @@ dfloor    = 1.0e-8
 pfloor    = 1.0e-8
 
 <craw>
-v_max     = 200.0
+v_max     = 100.0
 lorentz   = 2.0
-ncr_sub   = 20
+ncr_sub   = 50
 atol      = 1.0e-8
 rtol      = 1.0e-6
 efloor    = 1.0e-12
 wfloor    = 1.0e-12
-T_gas     = 1.0e4
+chi       = 1e4
+alpha     = 1.0
 
 <problem>
 pgen_name = craw_gaussian
 rho       = 1.0
-vx        = 0.0
+vx        = 0.5
 Bx        = 1.0
 pgas      = 1.0
-bkg       = 1.0e-6
-bkgw      = 1.0e-6
-impulse   = 1
-amp       = 1.0
-x0        = 0.5
-sigma     = 0.05
+bkg       = 1.0
+bkgw      = 1.0e-3
+impulse   = 0
 
 <output1>
 file_type = hst
@@ -76,9 +77,9 @@ data_format = %12.5e
 <output2>
 file_type = tab
 variable  = mhd_w
-dt        = 0.05
+dt        = 0.1
 
 <output3>
 file_type = tab
 variable  = craw_u
-dt        = 0.05
+dt        = 0.1

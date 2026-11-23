@@ -1,16 +1,15 @@
-# craw test 1: uniform 1-D background, periodic, no variations.
-# Gas: rho = 1, v_x = 0.5, B_x = 1, P = 1. CR: E_c = 1, f_c = gamma_c v E_c, waves uniform.
-# Nothing should change: every quantity is uniform, so this checks the zero-gradient limit.
+# craw test 3: top-hat CR injection, streaming-dominated.
+# Bx = 10, chi = 2.4e7, impulse = top
 
 <comment>
-problem   = craw uniform background (test 1)
+problem   = craw top-hat, streaming-dominated (test 3)
 
 <job>
-basename  = craw_test1_uniform
+basename  = craw3_str_top
 
 <mesh>
 nghost    = 3
-nx1       = 64
+nx1       = 128
 x1min     = 0.0
 x1max     = 1.0
 ix1_bc    = periodic
@@ -29,7 +28,7 @@ ix3_bc    = periodic
 ox3_bc    = periodic
 
 <meshblock>
-nx1       = 64
+nx1       = 128
 nx2       = 1
 nx3       = 1
 
@@ -57,16 +56,21 @@ atol      = 1.0e-8
 rtol      = 1.0e-6
 efloor    = 1.0e-12
 wfloor    = 1.0e-12
+chi       = 2.4e7
+alpha     = 7.8e2
 
 <problem>
 pgen_name = craw_gaussian
 rho       = 1.0
-vx        = 0.5
-Bx        = 1.0
+vx        = 0.0
+Bx        = 10.0
 pgas      = 1.0
 bkg       = 1.0
 bkgw      = 1.0e-6
-impulse   = 0
+impulse   = 2
+amp       = 1.0
+x0        = 0.5
+sigma     = 0.1
 
 <output1>
 file_type = hst
@@ -76,9 +80,9 @@ data_format = %12.5e
 <output2>
 file_type = tab
 variable  = mhd_w
-dt        = 0.1
+dt        = 0.01
 
 <output3>
 file_type = tab
 variable  = craw_u
-dt        = 0.1
+dt        = 0.01

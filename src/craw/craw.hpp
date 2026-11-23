@@ -68,21 +68,18 @@ class CosmicRayAW {
   // flags and coefficients (read from <craw> block)
   // TODO(roark): add parameters here, e.g. streaming/diffusion/damping coefficients
   Real v_max;               // reduced speed of light for the CR f_c equation
-  Real v_A;                 // Alfven speed; read only when no fluid is present
-  Real lorentz;             // Lorentz factor of the mono-energetic CR bin (fixed)
-  Real alpha_landau;        // nonlinear Landau damping coefficient (alpha)
+  Real lorentz;            // Lorentz factor of the mono-energetic CR bin (fixed)
+  Real alpha;               // nonlinear Landau damping coefficient, used only without <units>
   Real atol;                // absolute tolerance for the source-term error estimate
   Real rtol;                // relative tolerance for the source-term error estimate
   CREOS *pcreos;            // CR equation of state: pressures and floors (owns the floors)
-  Real m_cr;               // CR particle mass in code units (fixed, default proton mass)
-  Real B_code;              // standalone field (code units) used to set chi
-  Real chi_cr;              // chi = (9 pi/8) lorentz m c^3 B, B = B_code (standalone only)
-  // B-independent coefficients and code-unit scales, shared by the standalone and MHD paths:
-  //   chi = chi_K / B_gauss,   alpha = (alpha_K / B_gauss) sqrt(P/rho) v_unit E_unit T_unit
-  Real chi_K;               // gyroresonant coefficient, cgs, chi = chi_K / B_gauss
-  Real alpha_K;             // Landau coefficient, cgs, see above
-  Real E_unit, v_unit, T_unit;  // code scales: energy density (erg/cm^3), velocity (cm/s), time (s)
-  bool has_fluid;           // true if hydro or MHD is present in the pack
+  Real m_cr;                // CR particle mass (g), default proton mass
+  Real chi;                 // gyroresonant chi, used only without <units> (code units)
+  // B-independent prefactors (cgs), used with <units>:
+  //   chi = chi_coef / B_gauss,   alpha = (alpha_coef / B_gauss) sqrt(P/rho) v_unit E_unit T_unit
+  Real chi_coef;            // gyroresonant prefactor, chi = chi_coef / B_gauss
+  Real alpha_coef;          // Landau prefactor, see above
+  bool has_units;           // true if <units> is present: chi and alpha scale with B, P, rho
 
   // conserved variables and their storage
   DvceArray5D<Real> u0;         // conserved CR/wave variables

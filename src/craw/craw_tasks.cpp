@@ -21,6 +21,7 @@
 #include "driver/driver.hpp"
 #include "bvals/bvals.hpp"
 #include "craw/craw.hpp"
+#include "units/units.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
 #include "eos/eos.hpp"
@@ -78,25 +79,17 @@ void CosmicRayAW::AssembleCRAWTasks(
   // "stagen" task list: the CR copy u0 -> u1 at stage 1, as MHD's CopyCons, then the
   // NewTimeStep that runs only on the last RK stage (gated inside), so it sets dtnew once
   // per cycle, not once per craw subcycle.
-  // stagen: CR copy u0 -> u1 at stage 1. With MHD present it goes before MHD's flux task
-  // and after MHD's own copy, so u1 is set before the MHD RK update that reads it. Inserting
-  // ahead of flux moves flux's dependency onto this task, so it must also follow copyu.
-  if (pmy_pack->pmhd != nullptr) {
-    id.copyu = tl["stagen"]->InsertTask(&CosmicRayAW::CopyCons, this,
-                                        pmy_pack->pmhd->id.copyu, pmy_pack->pmhd->id.flux);
-  } else {
-    id.copyu = tl["stagen"]->AddTask(&CosmicRayAW::CopyCons, this, none);
-  }
+  // stagen: CR copy u0 -> u1 at stage 1, before MHD's flux task and after MHD's own copy,
+  // so u1 is set before the MHD RK update that reads it. Inserting ahead of flux moves
+  // flux's dependency onto this task, so it must also follow copyu.
+  id.copyu = tl["stagen"]->InsertTask(&CosmicRayAW::CopyCons, this,
+                                      pmy_pack->pmhd->id.copyu, pmy_pack->pmhd->id.flux);
   // CR adiabatic update in stagen, inserted between MHD's rkupdt and srctrms. It must follow
   // MHD's RK update, because it adds the gas-energy pdV increment to MHD's u0 without a stage
-  // weight, and must precede the BCs and ConToPrim that read u0. Without MHD there is no face
-  // solve, so there is no adiabatic CR update.
-  TaskID cr_done = id.copyu;
-  if (pmy_pack->pmhd != nullptr) {
-    id.rkupdt = tl["stagen"]->InsertTask(&CosmicRayAW::RKUpdate, this,
-                                         pmy_pack->pmhd->id.rkupdt, pmy_pack->pmhd->id.srctrms);
-    cr_done = id.rkupdt;
-  }
+  // weight, and must precede the BCs and ConToPrim that read u0.
+  id.rkupdt = tl["stagen"]->InsertTask(&CosmicRayAW::RKUpdate, this,
+                                       pmy_pack->pmhd->id.rkupdt, pmy_pack->pmhd->id.srctrms);
+  TaskID cr_done = id.rkupdt;
   // CR ghost exchange in stagen, every stage, after the CR update. Same order as MHD:
   // sendu -> recvu -> prol -> bcs.
   id.sendu = tl["stagen"]->AddTask(&CosmicRayAW::SendU, this, cr_done);
@@ -150,12 +143,10 @@ TaskStatus CosmicRayAW::CopyCons(Driver *, int stage) {
 
 //! \fn KOKKOS_INLINE_FUNCTION Real BnCell
 //! \brief Unit projection b_n = B_x/|B| of the cell-centred field on the x1 direction.
-//! Returns 1 when no MHD fluid is present (standalone CR runs keep the uniform field).
 //! A cell with zero field returns 0, so it carries no anisotropic transport.
 KOKKOS_INLINE_FUNCTION
-Real BnCell(const DvceArray5D<Real> &bcc, const bool use_mhd, const int m, const int k,
+Real BnCell(const DvceArray5D<Real> &bcc, const int m, const int k,
             const int j, const int i) {
-  if (!use_mhd) return 1.0;
   Real bx = bcc(m,IBX,k,j,i), by = bcc(m,IBY,k,j,i), bz = bcc(m,IBZ,k,j,i);
   Real bmag = std::sqrt(bx*bx + by*by + bz*bz);
   return (bmag > 0.0) ? bx/bmag : 0.0;
@@ -165,11 +156,9 @@ Real BnCell(const DvceArray5D<Real> &bcc, const bool use_mhd, const int m, const
 //! \brief Interface projection b_n = B_x,face / |B_side| on one side of an x1 face. The
 //! normal component B_x is the constrained-transport face value, shared by both sides. The
 //! magnitude |B| is taken from the cell-centred field on that side (cell ic = i-1 or i).
-//! Standalone CR runs (no MHD) return 1.
 KOKKOS_INLINE_FUNCTION
-Real BnFace(const DvceArray5D<Real> &bcc, const DvceArray4D<Real> &bx1f, const bool use_mhd,
+Real BnFace(const DvceArray5D<Real> &bcc, const DvceArray4D<Real> &bx1f,
             const int m, const int k, const int j, const int i_face, const int ic) {
-  if (!use_mhd) return 1.0;
   Real bx = bx1f(m,k,j,i_face);
   Real bxc = bcc(m,IBX,k,j,ic), byc = bcc(m,IBY,k,j,ic), bzc = bcc(m,IBZ,k,j,ic);
   Real bmag = std::sqrt(bxc*bxc + byc*byc + bzc*bzc);
@@ -180,7 +169,7 @@ Real BnFace(const DvceArray5D<Real> &bcc, const DvceArray4D<Real> &bx1f, const b
 //! TODO(roark): x2/x3 face fluxes for multi-D.
 //! \brief Conservative anisotropic transport fluxes on x1 faces, written into uflx_aniso
 //! by assignment. The projections b_nL, b_nR and the Alfven speeds are cell-centred values
-//! from the MHD state; standalone CR runs use b_n = 1 and the input v_A.
+//! from the MHD state.
 //!   E_c flux through a face  = (b_n f_c) - S/2 [E_c],   S = v_max sqrt(gamma_cr-1) max|b_n|
 //!   f_c slot stores the Riemann star value f_c*, not a flux. Sub_RKUpdate builds D^f from it.
 //!   E_+- flux through a face = +-(b_n v_A E_+-) - S_a/2 [E_+-],  S_a = max |(b_n v_A)_{L,R}|
@@ -192,12 +181,10 @@ TaskStatus CosmicRayAW::CalculateAnisoFluxes(Driver *, int) {
   int nmb1 = pmy_pack->nmb_thispack - 1;
   auto u0_ = u0;
   auto fx1 = uflx_aniso.x1f;
-  bool use_mhd = (pmy_pack->pmhd != nullptr);
-  DvceArray5D<Real> bcc_ = use_mhd ? pmy_pack->pmhd->bcc0 : u0;
-  DvceArray4D<Real> bx1f_ = use_mhd ? pmy_pack->pmhd->b0.x1f : DvceArray4D<Real>();
-  DvceArray5D<Real> w0_  = use_mhd ? pmy_pack->pmhd->w0 : u0;
-  Real vA_sa = v_A;
-  
+  DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
+  DvceArray4D<Real> bx1f_ = pmy_pack->pmhd->b0.x1f;
+  DvceArray5D<Real> w0_  = pmy_pack->pmhd->w0;
+
   // gas constant for CR pressure, P_c = (gamma_cr - 1) E_c
   Real gm1 = gamma_cr - 1.0;
   Real vmax = v_max;
@@ -208,8 +195,8 @@ TaskStatus CosmicRayAW::CalculateAnisoFluxes(Driver *, int) {
   par_for("craw_aniso_x1", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie+1,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
     // projections of b onto the x1 face from the cells i-1 (left) and i (right)
-    Real bnL = BnFace(bcc_, bx1f_, use_mhd, m, k, j, i, i-1);
-    Real bnR = BnFace(bcc_, bx1f_, use_mhd, m, k, j, i, i);
+    Real bnL = BnFace(bcc_, bx1f_, m, k, j, i, i-1);
+    Real bnR = BnFace(bcc_, bx1f_, m, k, j, i, i);
     Real bmax = fmax(fabs(bnL), fabs(bnR));
 
     // field does not pierce the face: no anisotropic transport through it.
@@ -239,8 +226,8 @@ TaskStatus CosmicRayAW::CalculateAnisoFluxes(Driver *, int) {
 
       // E_+: moves at +v_A, so its upwind cell is the one to the left of the face
       // b_n v_A = (B_x/|B|)(|B|/sqrt(rho)) = B_x/sqrt(rho): the |B| cancels, so use the face B_x
-      Real pL = use_mhd ? bx1f_(m,k,j,i)/std::sqrt(w0_(m,IDN,k,j,i-1)) : vA_sa;
-      Real pR = use_mhd ? bx1f_(m,k,j,i)/std::sqrt(w0_(m,IDN,k,j,i))   : vA_sa;
+      Real pL = bx1f_(m,k,j,i)/std::sqrt(w0_(m,IDN,k,j,i-1));
+      Real pR = bx1f_(m,k,j,i)/std::sqrt(w0_(m,IDN,k,j,i));
       Real Sa = fmax(fabs(pL), fabs(pR));
       fx1(m,IAWP,k,j,i) = (pL * u0_(m,IAWP,k,j,i-1) + pR * u0_(m,IAWP,k,j,i)) / 2.0
                           - Sa *(u0_(m,IAWP,k,j,i) - u0_(m,IAWP,k,j,i-1)) / 2.0;
@@ -297,10 +284,9 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
   Real vmax = v_max;
   Real vmax2 = vmax*vmax;
   Real sqrt_gm1 = std::sqrt(gm1);
-  bool use_mhd = (pmy_pack->pmhd != nullptr);
-  DvceArray5D<Real> bcc_ = use_mhd ? pmy_pack->pmhd->bcc0 : u0;
-  DvceArray4D<Real> bx1f_ = use_mhd ? pmy_pack->pmhd->b0.x1f : DvceArray4D<Real>();
-  DvceArray5D<Real> mu0_ = use_mhd ? pmy_pack->pmhd->u0 : u0;  // gas momentum, MHD u0
+  DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
+  DvceArray4D<Real> bx1f_ = pmy_pack->pmhd->b0.x1f;
+  DvceArray5D<Real> mu0_ = pmy_pack->pmhd->u0;  // gas momentum, MHD u0
 
   // 1D (x1) update, same weights as hydro's RKUpdate. Loops over all nvars components.
   // This is the anisotropic subcycle update, not the adiabatic RKUpdate in stagen.
@@ -322,14 +308,14 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
       par_for_inner(member, is, ie, [&](const int i) {
         // shared face B_x on faces i (left of cell i) and i+1 (right of cell i);
         // each face's wave speed is the max |b_n| of its two sides
-        Real bnf_Lm = BnFace(bcc_, bx1f_, use_mhd, m, k, j, i,   i-1);
-        Real bnf_Lr = BnFace(bcc_, bx1f_, use_mhd, m, k, j, i,   i);
-        Real bnf_Rl = BnFace(bcc_, bx1f_, use_mhd, m, k, j, i+1, i);
-        Real bnf_Rr = BnFace(bcc_, bx1f_, use_mhd, m, k, j, i+1, i+1);
+        Real bnf_Lm = BnFace(bcc_, bx1f_, m, k, j, i,   i-1);
+        Real bnf_Lr = BnFace(bcc_, bx1f_, m, k, j, i,   i);
+        Real bnf_Rl = BnFace(bcc_, bx1f_, m, k, j, i+1, i);
+        Real bnf_Rr = BnFace(bcc_, bx1f_, m, k, j, i+1, i+1);
         Real S_L = vmax*sqrt_gm1*fmax(fabs(bnf_Lm), fabs(bnf_Lr));
         Real S_R = vmax*sqrt_gm1*fmax(fabs(bnf_Rl), fabs(bnf_Rr));
         // cell midpoint projection b_i = B_x,i/|B_i| for H_i (paper's H_i = (gamma-1) c^2 b_i)
-        Real bi = BnCell(bcc_, use_mhd, m, k, j, i);
+        Real bi = BnCell(bcc_, m, k, j, i);
         Real fc_star_ip1 = flx1(m,n,k,j,i+1);
         Real fc_star_i   = flx1(m,n,k,j,i);
         Real DL_right = S_R*(u0_(m,n,k,j,i) - fc_star_ip1);
@@ -345,13 +331,11 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
         // IEN += (m_new^2 - m_old^2)/(2 rho). rho is the fluid density, unchanged by craw.
         // Over the subcycles these increments telescope to (m_N^2 - m_0^2)/(2 rho), the paper's
         // total kinetic change for the source step.
-        if (use_mhd) {
-          Real rho  = mu0_(m,IDN,k,j,i);
-          Real m0   = mu0_(m,IM1,k,j,i);
-          Real m1   = m0 + beta_dt*bi*divf(i)/vmax2;
-          mu0_(m,IM1,k,j,i) = m1;
-          mu0_(m,IEN,k,j,i) += (m1*m1 - m0*m0)/(2.0*rho);
-        }
+        Real rho  = mu0_(m,IDN,k,j,i);
+        Real m0   = mu0_(m,IM1,k,j,i);
+        Real m1   = m0 + beta_dt*bi*divf(i)/vmax2;
+        mu0_(m,IM1,k,j,i) = m1;
+        mu0_(m,IEN,k,j,i) += (m1*m1 - m0*m0)/(2.0*rho);
       });
     } else {
       // conservative flux difference for ICRE, IAWP, IAWM
@@ -384,19 +368,25 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
   int ks = indcs.ks, ke = indcs.ke;
   int nmb1 = pmy_pack->nmb_thispack - 1;
 
-  // standalone coefficients (constant) and the MHD state the per-cell ones come from
-  Real v_const = v_A;
-  Real x_const = chi_cr;
-  Real alpha_const = alpha_landau;
+  // constant chi and alpha, used only without <units>; v_A, and with <units> chi and alpha,
+  // come per cell from the MHD state
+  Real x_const = chi;
+  Real alpha_const = alpha;
   Real c = v_max;
   Real y = gamma_cr;
-  bool use_mhd = (pmy_pack->pmhd != nullptr);
-  DvceArray5D<Real> w0_ = use_mhd ? pmy_pack->pmhd->w0 : u0;
-  DvceArray5D<Real> mu0_ = use_mhd ? pmy_pack->pmhd->u0 : u0;  // gas energy, MHD u0
-  DvceArray5D<Real> bcc_ = use_mhd ? pmy_pack->pmhd->bcc0 : u0;
-  Real gam_fl = use_mhd ? pmy_pack->pmhd->peos->eos_data.gamma : 1.0;
-  Real chiK = chi_K, alphaK = alpha_K, Eu = E_unit, vu = v_unit, Tu = T_unit;
-  Real Bfac = std::sqrt(4.0*M_PI*E_unit);  // B_gauss = B_HL * Bfac, B_HL the field in code units
+  DvceArray5D<Real> w0_ = pmy_pack->pmhd->w0;
+  DvceArray5D<Real> mu0_ = pmy_pack->pmhd->u0;  // gas energy, MHD u0
+  DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
+  Real gam_fl = pmy_pack->pmhd->peos->eos_data.gamma;
+  // with <units>, per-cell chi and alpha scale with B, P, rho; without, they are constants
+  bool has_units_ = has_units;
+  Real chi_c = chi_coef, alpha_c = alpha_coef;
+  Real Bfac = 1.0, alpha_unit = 1.0;   // B_gauss = B_HL*Bfac; alpha_unit = v_unit E_unit T_unit
+  if (has_units) {
+    units::Units *pu = pmy_pack->punit;
+    Bfac = std::sqrt(4.0*M_PI*pu->pressure_cgs());
+    alpha_unit = pu->velocity_cgs()*pu->pressure_cgs()*pu->time_cgs();
+  }
   Real atol_ = atol;
   Real rtol_ = rtol;
   CREOS_Data creos_ = pcreos->eos_data;
@@ -412,20 +402,21 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
 
   par_for("craw_src", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
-    // per-cell coefficients. Standalone: the constants. MHD: from the local state at the start
-    // of this source step, so the temperature used for alpha is the start-of-step value.
-    Real v = v_const, x = x_const, alpha = alpha_const;
-    if (use_mhd) {
-      Real rho = w0_(m,IDN,k,j,i);
-      Real p = (gam_fl - 1.0)*w0_(m,IEN,k,j,i);  // IEN of the primitive state is eint
-      Real bx = bcc_(m,IBX,k,j,i), by = bcc_(m,IBY,k,j,i), bz = bcc_(m,IBZ,k,j,i);
-      Real bhl = sqrt(bx*bx + by*by + bz*bz);
+    // per-cell coefficients from the local state at the start of this source step, so the
+    // temperature used for alpha is the start-of-step value. Without <units>, chi and alpha
+    // keep their input values (x_const, alpha_const).
+    Real rho = w0_(m,IDN,k,j,i);
+    Real p = (gam_fl - 1.0)*w0_(m,IEN,k,j,i);  // IEN of the primitive state is eint
+    Real bx = bcc_(m,IBX,k,j,i), by = bcc_(m,IBY,k,j,i), bz = bcc_(m,IBZ,k,j,i);
+    Real bhl = sqrt(bx*bx + by*by + bz*bz);
+    Real v = bhl/sqrt(rho);                            // v_A = B/sqrt(rho), code units
+    Real x = x_const, alpha = alpha_const;
+    if (has_units_) {
       Real bg = bhl*Bfac;                              // field in gauss
-      v = bhl/sqrt(rho);                               // v_A = B/sqrt(rho), code units
       if (bg > 0.0) {
-        x = chiK/bg;                                   // chi = chi_K / B
+        x = chi_c/bg;                                  // chi = chi_coef / B
         // sqrt(kT/m_p) = sqrt(P/rho) in cgs = sqrt(P/rho)_code * v_unit
-        alpha = (alphaK/bg)*sqrt(p/rho)*vu*Eu*Tu;
+        alpha = (alpha_c/bg)*sqrt(p/rho)*alpha_unit;
       } else {
         x = 0.0;                                       // no field: no gyroresonance, no alpha
         alpha = 0.0;
@@ -540,10 +531,8 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     // lost, including any floor injection. Written once per cell by this thread. The kinetic
     // energy change is separate (Sub_RKUpdate), so the total gas IEN change here is thermal.
     // Landau heating is part of the wave-energy loss and is included automatically.
-    if (use_mhd) {
-      Real dE = (Ec_new - Un[0]) + (Ea_p_new - Un[2]) + (Ea_m_new - Un[3]);
-      mu0_(m,IEN,k,j,i) -= dE;
-    }
+    Real dE = (Ec_new - Un[0]) + (Ea_p_new - Un[2]) + (Ea_m_new - Un[3]);
+    mu0_(m,IEN,k,j,i) -= dE;
   });
 
   // host check: stop the run as soon as any cell has exceeded the iteration cap
@@ -554,7 +543,7 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     int j = (flat / ncells1) % ncells2;
     int k = (flat / (ncells1*ncells2)) % ncells3;
     int m = flat / (ncells1*ncells2*ncells3);
-    std::cout << "COSMIC RAY FUCKED UP: source subcycle exceeded " << max_src_iter
+    std::cout << "CRAW: source subcycle exceeded " << max_src_iter
               << " iterations at m=" << m << " k=" << k << " j=" << j << " i=" << i
               << std::endl;
     std::exit(EXIT_FAILURE);
@@ -692,11 +681,10 @@ TaskStatus CosmicRayAW::RKUpdate(Driver *pdriver, int stage) {
   Real gam1 = pdriver->gam1[stage-1];
   Real beta_dt = pdriver->beta[stage-1]*pmy_pack->pmesh->dt;
 
-  bool use_mhd = (pmy_pack->pmhd != nullptr);
-  DvceArray5D<Real> bcc_ = use_mhd ? pmy_pack->pmhd->bcc0 : u0;
+  DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
   auto u0_ = u0;
   auto u1_ = u1;
-  auto mu0_ = use_mhd ? pmy_pack->pmhd->u0 : u0;  // MHD u0, for the gas-energy pdV increment
+  auto mu0_ = pmy_pack->pmhd->u0;  // MHD u0, for the gas-energy pdV increment
   auto crf_ = crflx_adv.x1f;
   auto ust_ = uface_cr.x1f;
   auto &mbsize = pmy_pack->pmb->mb_size;
@@ -714,7 +702,7 @@ TaskStatus CosmicRayAW::RKUpdate(Driver *pdriver, int stage) {
     Real divu = (ust_(m,k,j,i+1) - ust_(m,k,j,i))/dx1;
     // Pressures come from the stage-start state u1, which this kernel never writes.
     Real Pcr = creos_.CRPressure(u1_(m,ICRE,k,j,i));
-    Real bn = BnCell(bcc_, use_mhd, m, k, j, i);  // b_x, 1 without MHD
+    Real bn = BnCell(bcc_, m, k, j, i);  // b_x / |B|
     Real gas_gain = 0.0;
     for (int n = 0; n < nvars; ++n) {
       Real divF = (crf_(m,n,k,j,i+1) - crf_(m,n,k,j,i))/dx1;
@@ -730,13 +718,11 @@ TaskStatus CosmicRayAW::RKUpdate(Driver *pdriver, int stage) {
       }
       Real ufloor = creos_.FloorSlot(n, flux_part + beta_dt*src);
       u0_(m,n,k,j,i) = ufloor;
-      if (use_mhd && n != ICRF) {
+      if (n != ICRF) {
         gas_gain += flux_part - ufloor;
       }
     }
-    if (use_mhd) {
-      mu0_(m,IEN,k,j,i) += gas_gain;
-    }
+    mu0_(m,IEN,k,j,i) += gas_gain;
   });
   return TaskStatus::complete;
 }
@@ -764,10 +750,9 @@ TaskStatus CosmicRayAW::NewTimeStep(Driver *pdrive, int stage) {
   // p_eff = P_th + (gamma_cr P_cr + gamma_a P_a)/gamma_th, so gamma_th p_eff is the summed
   // pressure-weighted sound speed. Only the Newtonian ideal-gas MHD case is covered here,
   // which is the case the paper's test problems use. The fluid signal speed is |v| + c_f.
-  bool use_mhd = (pmy_pack->pmhd != nullptr);
-  DvceArray5D<Real> w0_ = use_mhd ? pmy_pack->pmhd->w0 : u0;
-  DvceArray5D<Real> bcc_ = use_mhd ? pmy_pack->pmhd->bcc0 : u0;
-  EOS_Data eos = use_mhd ? pmy_pack->pmhd->peos->eos_data : EOS_Data();
+  DvceArray5D<Real> w0_ = pmy_pack->pmhd->w0;
+  DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
+  EOS_Data eos = pmy_pack->pmhd->peos->eos_data;
   CREOS_Data creos_ = pcreos->eos_data;
   Real gcr = gamma_cr;
   Real gaw = creos_.gamma_a;
@@ -781,7 +766,6 @@ TaskStatus CosmicRayAW::NewTimeStep(Driver *pdrive, int stage) {
   //           fluid speeds.
   //   c_f,d:  fluid fast speed with the CR and wave pressure in the effective sound speed.
   // The driver then runs N_cr subcycles of size dt/N_cr. Mesh applies the CFL factor.
-  // Without MHD only S/N_cr remains.
   Real Sn = S/static_cast<Real>(N_cr);
   Real dt1 = std::numeric_limits<float>::max();
   Real dt2 = std::numeric_limits<float>::max();
@@ -793,7 +777,7 @@ TaskStatus CosmicRayAW::NewTimeStep(Driver *pdrive, int stage) {
     int j = ((idx - m*nkji)/nx1) % nx2 + jsI;
     int i = (idx - m*nkji) % nx1 + isI;
     Real s1 = Sn, s2 = Sn, s3 = Sn;
-    if (use_mhd && eos.is_ideal) {
+    if (eos.is_ideal) {
       Real d = w0_(m,IDN,k,j,i);
       Real p = eos.IdealGasPressure(w0_(m,IEN,k,j,i));
       Real Pcr = (gcr - 1.0)*u0_(m,ICRE,k,j,i);

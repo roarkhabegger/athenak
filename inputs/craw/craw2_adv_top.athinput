@@ -1,12 +1,11 @@
-# craw test 2: advection of a CR top-hat pulse with a background flow.
-# Flow is super-Alfvenic: v_x = 2.0, v_A = Bx/sqrt(rho) = 0.1.
-# The top hat, centred at x = 0.5 with half-width 0.1, should translate at v_x.
+# craw test 2: top-hat CR injection, advection-dominated.
+# rho = 1000, vx = 10, Bx = 1, chi = 2.4e8, impulse = top
 
 <comment>
-problem   = craw CR top-hat advection (test 2)
+problem   = craw top-hat, advection-dominated (test 2)
 
 <job>
-basename  = craw_test2_advect_tophat
+basename  = craw2_adv_top
 
 <mesh>
 nghost    = 3
@@ -50,22 +49,25 @@ dfloor    = 1.0e-8
 pfloor    = 1.0e-8
 
 <craw>
-v_max     = 200.0
+v_max     = 100.0
 lorentz   = 2.0
-ncr_sub   = 20
+ncr_sub   = 50
 atol      = 1.0e-8
 rtol      = 1.0e-6
-efloor    = 1.0e-12
-wfloor    = 1.0e-12
+efloor    = 1.0e-15
+wfloor    = 1.0e-15
+chi       = 1e4
+alpha     = 0.0
 
 <problem>
 pgen_name = craw_gaussian
-rho       = 1000.0
+rho       = 1.0
 vx        = 10.0
-Bx        = 1.0
+Bx        = 0.0
+By        = 1.0
 pgas      = 1.0
 bkg       = 1.0
-bkgw      = 1.0e-6
+bkgw      = 1.0e-15
 impulse   = 2
 amp       = 1.0
 x0        = 0.5
