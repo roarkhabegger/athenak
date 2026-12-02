@@ -566,19 +566,23 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool wdfla
       // Work before time integrator indicated by "0" in stage
       ExecuteTaskList(pmesh, "before_timeintegrator", 0);
 
-      // CR transport + source, first half: N_cr/2 subcycles of size dt/N_cr.
+      // CR transport + source, first half: nsub/2 subcycles of size dt/nsub, with nsub = N_cr
+      // unless the CR CFL cap applies (craw::CosmicRayAW::NSubcycles).
       // Runs before the fluid RK stages, as in the operator split of the 2010 paper.
       if (pmesh->pmb_pack->pcraw != nullptr) {
         craw::CosmicRayAW *pcraw = pmesh->pmb_pack->pcraw;
-        craw_dt_sub = pmesh->dt/static_cast<Real>(pcraw->N_cr);
+        int nsub = pcraw->NSubcycles(pmesh->dt);
+        craw_dt_sub = pmesh->dt/static_cast<Real>(nsub);
         pcraw->subcycle_timer.reset();
-        for (int n=0; n<pcraw->N_cr/2; ++n) {
+        for (int n=0; n<nsub/2; ++n) {
           ExecuteTaskList(pmesh, "before_craw_sub", 0);
           ExecuteTaskList(pmesh, "craw_sub", 0);
           ExecuteTaskList(pmesh, "after_craw_sub", 0);
           pcraw->nsubcycles++;
         }
         pcraw->subcycle_seconds += pcraw->subcycle_timer.seconds();
+        // the stage-1 fluid flux must see primitives consistent with the subcycled state
+        RefreshGasPrimitives(pmesh);
       }
 
       // time-integrator tasks for each stage of integrator
@@ -592,17 +596,20 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool wdfla
         ExecuteTaskList(pmesh, "after_stagen", stage);
       }
 
-      // CR transport + source, second half: N_cr/2 subcycles of size dt/N_cr.
+      // CR transport + source, second half: nsub/2 subcycles of size dt/nsub (same nsub as above).
       if (pmesh->pmb_pack->pcraw != nullptr) {
         craw::CosmicRayAW *pcraw = pmesh->pmb_pack->pcraw;
+        int nsub = pcraw->NSubcycles(pmesh->dt);
         pcraw->subcycle_timer.reset();
-        for (int n=0; n<pcraw->N_cr/2; ++n) {
+        for (int n=0; n<nsub/2; ++n) {
           ExecuteTaskList(pmesh, "before_craw_sub", 0);
           ExecuteTaskList(pmesh, "craw_sub", 0);
           ExecuteTaskList(pmesh, "after_craw_sub", 0);
           pcraw->nsubcycles++;
         }
         pcraw->subcycle_seconds += pcraw->subcycle_timer.seconds();
+        // outputs and diagnostics read primitives, so refresh them after the second block
+        RefreshGasPrimitives(pmesh);
       }
 
       // Work after time integrator indicated by "1" in stage
@@ -739,9 +746,14 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
       if (pmesh->pmb_pack->pcraw != nullptr) {
         craw::CosmicRayAW *pcraw = pmesh->pmb_pack->pcraw;
         double frac = (exe_time > 0.0) ? pcraw->subcycle_seconds/exe_time : 0.0;
+        // ave_N_cr: subcycles actually taken per cycle, which can be below the input N_cr
+        // when the CR CFL cap applies (craw::CosmicRayAW::NSubcycles)
+        double ave_ncr = (pmesh->ncycle > 0) ?
+            static_cast<double>(pcraw->nsubcycles)/static_cast<double>(pmesh->ncycle) : 0.0;
         std::cout << "craw subcycle time = " << pcraw->subcycle_seconds
                   << " s (" << 100.0*frac << "% of cpu time), "
-                  << pcraw->nsubcycles << " subcycles, N_cr = " << pcraw->N_cr
+                  << pcraw->nsubcycles << " subcycles, prescribed N_cr = " << pcraw->N_cr
+                  << ", ave_N_cr = " << ave_ncr
                   << std::endl;
       }
     }
@@ -782,6 +794,34 @@ Real Driver::UpdateWallClock() {
   MPI_Bcast(&tnow, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
 #endif
   return tnow;
+}
+
+//----------------------------------------------------------------------------------------
+//! \fn void Driver::RefreshGasPrimitives
+//! \brief Re-establishes consistent MHD primitives after the CR subcycles have changed the gas
+//! conserved variables (momentum and energy). Only the cell-centred gas is exchanged: craw does
+//! not change B, so the B exchange and the B boundaries are skipped. The steps follow
+//! InitBoundaryValuesAndPrimitives, but call pbval_u directly, because the MHD wrappers for
+//! InitRecv, ClearSend, ClearRecv and ApplyPhysicalBCs also handle B. Uniform grid only.
+
+void Driver::RefreshGasPrimitives(Mesh *pm) {
+  mhd::MHD *pmhd = pm->pmb_pack->pmhd;
+  if (pmhd == nullptr) return;
+  if (pm->multilevel) {
+    std::cout << "### FATAL ERROR in Driver::RefreshGasPrimitives: the CR gas refresh is "
+              << "not implemented for SMR/AMR" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  MeshBoundaryValuesCC *pbval = pmhd->pbval_u;
+  (void) pbval->InitRecv(pmhd->nmhd + pmhd->nscalars);
+  (void) pmhd->SendU(this, 0);
+  (void) pbval->ClearSend();
+  (void) pbval->ClearRecv();
+  (void) pmhd->RecvU(this, 0);
+  if (!pm->strictly_periodic) {
+    MeshBoundaryValuesCC::HydroBCs(pm->pmb_pack, pbval->u_in, pmhd->u0);
+  }
+  (void) pmhd->ConToPrim(this, 0);
 }
 
 //----------------------------------------------------------------------------------------

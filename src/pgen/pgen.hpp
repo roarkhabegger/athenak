@@ -77,6 +77,8 @@ class ProblemGenerator {
   void BinaryGravity(ParameterInput *pin, const bool restart);
   void BECollapse(ParameterInput *pin, const bool restart);
   void CRAWGaussian(ParameterInput *pin, const bool restart);
+  void CRAWGri(ParameterInput *pin, const bool restart);
+  void CRAWShockTube(ParameterInput *pin, const bool restart);
 
   // predefined problem generator functions for unit tests
   void EOSCompose(ParameterInput *pin, const bool restart);

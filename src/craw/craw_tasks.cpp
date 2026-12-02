@@ -265,18 +265,27 @@ TaskStatus CosmicRayAW::RecvFlux(Driver *pdrive, int stage) {
 //! \brief Forward subcycle update with the flux divergence and the non-conservative f_c term.
 //! Wave speed per face and the smooth coefficient come from the cell-centred field:
 //!   S_{i+1/2} = v_max sqrt(gamma_cr-1) max(|b_i|, |b_{i+1}|),   H_i = (gamma_cr-1) v_max^2 b_i
+//! The smooth term reads E_c in the neighbouring cells. E_c is therefore copied to the register
+//! ec_sub at the start of the subcycle, and the update reads neighbours only from ec_sub. Each
+//! cell writes only its own u0 and momentum, so no cell reads another cell's new value.
 //! TODO(roark): x2/x3 flux divergence for multi-D.
 TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
   auto &indcs = pmy_pack->pmesh->mb_indcs;
   int is = indcs.is, ie = indcs.ie;
   int ks = indcs.ks, ke = indcs.ke;
   int js = indcs.js, je = indcs.je;
-  int ncells1 = indcs.nx1 + 2*(indcs.ng);
 
   // forward subcycle step: u <- u - dt_sub*divF (+ non-conservative term), no RK weights
   Real beta_dt = pdriver->craw_dt_sub;
   int nmb1 = pmy_pack->nmb_thispack - 1;
+
+  // register: E_c at the start of this subcycle, ghost zones included
+  Kokkos::deep_copy(DevExeSpace(), ec_sub,
+                    Kokkos::subview(u0, Kokkos::ALL, static_cast<int>(ICRE),
+                                    Kokkos::ALL, Kokkos::ALL, Kokkos::ALL));
+
   auto u0_ = u0;
+  auto ec_ = ec_sub;
   auto flx1 = uflx_aniso.x1f;
   auto &mbsize = pmy_pack->pmb->mb_size;
   CREOS_Data creos_ = pcreos->eos_data;
@@ -286,70 +295,70 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
   Real sqrt_gm1 = std::sqrt(gm1);
   DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
   DvceArray4D<Real> bx1f_ = pmy_pack->pmhd->b0.x1f;
-  DvceArray5D<Real> mu0_ = pmy_pack->pmhd->u0;  // gas momentum, MHD u0
+  DvceArray5D<Real> mu0_ = pmy_pack->pmhd->u0;  // gas momentum and energy, MHD u0
 
-  // 1D (x1) update, same weights as hydro's RKUpdate. Loops over all nvars components.
-  // This is the anisotropic subcycle update, not the adiabatic RKUpdate in stagen.
-  int scr_level = 0;
-  size_t scr_size = ScrArray1D<Real>::shmem_size(ncells1);
+  // One thread per cell, all slots. This replaces the per-slot teams, which ran concurrently
+  // and could read E_c neighbours that another team had already overwritten.
+  par_for("craw_subupdt", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(int m, int k, int j, int i) {
+    Real dx1 = mbsize.d_view(m).dx1;
 
-  par_for_outer("craw_update",DevExeSpace(),scr_size,scr_level,0,nmb1,0,nvars-1,ks,ke,js,je,
-  KOKKOS_LAMBDA(TeamMember_t member, const int m, const int n, const int k, const int j) {
-    ScrArray1D<Real> divf(member.team_scratch(scr_level), ncells1);
+    // wave speeds on the two faces of this cell. Each face takes the max |b_n| of its two sides.
+    Real bnf_Lm = BnFace(bcc_, bx1f_, m, k, j, i,   i-1);
+    Real bnf_Lr = BnFace(bcc_, bx1f_, m, k, j, i,   i);
+    Real bnf_Rl = BnFace(bcc_, bx1f_, m, k, j, i+1, i);
+    Real bnf_Rr = BnFace(bcc_, bx1f_, m, k, j, i+1, i+1);
+    Real S_L = vmax*sqrt_gm1*fmax(fabs(bnf_Lm), fabs(bnf_Lr));
+    Real S_R = vmax*sqrt_gm1*fmax(fabs(bnf_Rl), fabs(bnf_Rr));
+    // cell projection b_i = B_x,i/|B_i| for H_i (paper's H_i = (gamma-1) c^2 b_i)
+    Real bi = BnCell(bcc_, m, k, j, i);
 
-    if (n == ICRF) {
-      // non-conservative f_c term: linear fluctuations (path-conservative scheme).
-      // flx1 holds the star value f_c* at each face. The cell's own state is f_i.
-      //   D_L at right face i+1/2 = +S_{i+1/2} (f_i - f*_{i+1/2})
-      //   D_R at left face  i-1/2 = -S_{i-1/2} (f_i - f*_{i-1/2})
-      // smooth term H_i d_x E_c with H_i = (gamma_cr-1) v_max^2 b_i and a central difference
-      // of E_c on the cell stencil.
-      // divf = (D_L^{i+1/2} - D_R^{i-1/2}) / dx + H_i d_x E_c
-      par_for_inner(member, is, ie, [&](const int i) {
-        // shared face B_x on faces i (left of cell i) and i+1 (right of cell i);
-        // each face's wave speed is the max |b_n| of its two sides
-        Real bnf_Lm = BnFace(bcc_, bx1f_, m, k, j, i,   i-1);
-        Real bnf_Lr = BnFace(bcc_, bx1f_, m, k, j, i,   i);
-        Real bnf_Rl = BnFace(bcc_, bx1f_, m, k, j, i+1, i);
-        Real bnf_Rr = BnFace(bcc_, bx1f_, m, k, j, i+1, i+1);
-        Real S_L = vmax*sqrt_gm1*fmax(fabs(bnf_Lm), fabs(bnf_Lr));
-        Real S_R = vmax*sqrt_gm1*fmax(fabs(bnf_Rl), fabs(bnf_Rr));
-        // cell midpoint projection b_i = B_x,i/|B_i| for H_i (paper's H_i = (gamma-1) c^2 b_i)
-        Real bi = BnCell(bcc_, m, k, j, i);
-        Real fc_star_ip1 = flx1(m,n,k,j,i+1);
-        Real fc_star_i   = flx1(m,n,k,j,i);
-        Real DL_right = S_R*(u0_(m,n,k,j,i) - fc_star_ip1);
-        Real DR_left  = -S_L*(u0_(m,n,k,j,i) - fc_star_i);
-        Real dx1 = mbsize.d_view(m).dx1;
-        Real dEc_dx = (u0_(m,ICRE,k,j,i+1) - u0_(m,ICRE,k,j,i-1))/(2.0*dx1);
-        Real Hsmooth = gm1*vmax2*bi*dEc_dx;
-        divf(i) = (DL_right - DR_left)/dx1 + Hsmooth;
-        // Gas x-momentum from the same f_cr update. Paper Eq. 330: D^{rho u} = -(b/c^2) D^f,
-        // so Delta(rho u) = -(b/c^2) Delta f with Delta f = -beta_dt*divf. Only the ICRF team
-        // writes IM1 and IEN for this cell, so there is no race.
-        // The kick changes kinetic energy, not thermal energy (paper Eqs. 344-346, 416-418):
-        // IEN += (m_new^2 - m_old^2)/(2 rho). rho is the fluid density, unchanged by craw.
-        // Over the subcycles these increments telescope to (m_N^2 - m_0^2)/(2 rho), the paper's
-        // total kinetic change for the source step.
-        Real rho  = mu0_(m,IDN,k,j,i);
-        Real m0   = mu0_(m,IM1,k,j,i);
-        Real m1   = m0 + beta_dt*bi*divf(i)/vmax2;
-        mu0_(m,IM1,k,j,i) = m1;
-        mu0_(m,IEN,k,j,i) += (m1*m1 - m0*m0)/(2.0*rho);
-      });
-    } else {
-      // conservative flux difference for ICRE, IAWP, IAWM
-      par_for_inner(member, is, ie, [&](const int i) {
-        divf(i) = (flx1(m,n,k,j,i+1) - flx1(m,n,k,j,i))/mbsize.d_view(m).dx1;
-      });
-    }
-    member.team_barrier();
+    // E_c, E_+, E_-: conservative flux difference
+    Real divE  = (flx1(m,ICRE,k,j,i+1) - flx1(m,ICRE,k,j,i))/dx1;
+    Real divAP = (flx1(m,IAWP,k,j,i+1) - flx1(m,IAWP,k,j,i))/dx1;
+    Real divAM = (flx1(m,IAWM,k,j,i+1) - flx1(m,IAWM,k,j,i))/dx1;
 
-    par_for_inner(member, is, ie, [&](const int i) {
-      Real unew = u0_(m,n,k,j,i) - beta_dt*divf(i);
-      // floor the positive-definite energies; f_c (ICRF) is signed and is not floored
-      u0_(m,n,k,j,i) = creos_.FloorSlot(n, unew);
-    });
+    // f_c: non-conservative fluctuations about the star values, plus H_i d_x E_c.
+    //   D_L at right face i+1/2 = +S_{i+1/2} (f_i - f*_{i+1/2})
+    //   D_R at left face  i-1/2 = -S_{i-1/2} (f_i - f*_{i-1/2})
+    // E_c in the central difference comes from the start-of-subcycle register.
+    Real f = u0_(m,ICRF,k,j,i);
+    Real DL_right = S_R*(f - flx1(m,ICRF,k,j,i+1));
+    Real DR_left  = -S_L*(f - flx1(m,ICRF,k,j,i));
+    Real dEc_dx = (ec_(m,k,j,i+1) - ec_(m,k,j,i-1))/(2.0*dx1);
+    Real divf = (DL_right - DR_left)/dx1 + gm1*vmax2*bi*dEc_dx;
+
+    // Gas x-momentum from the same f_cr update. Paper Eq. 330: D^{rho u} = -(b/c^2) D^f,
+    // so Delta(rho u) = -(b/c^2) Delta f with Delta f = -beta_dt*divf.
+    // The kick changes kinetic energy, not thermal energy (paper Eqs. 344-346, 416-418):
+    // IEN += (m_new^2 - m_old^2)/(2 rho). rho is the fluid density, unchanged by craw.
+    // Over the subcycles these increments telescope to (m_N^2 - m_0^2)/(2 rho), the paper's
+    // total kinetic change for the source step.
+    Real rho = mu0_(m,IDN,k,j,i);
+    Real m0  = mu0_(m,IM1,k,j,i);
+    Real m1  = m0 + beta_dt*bi*divf/vmax2;
+    mu0_(m,IM1,k,j,i) = m1;
+    Real dKin = (m1*m1 - m0*m0)/(2.0*rho);
+
+    // CR energy slots: the CR pay the kinetic energy the kick gives the gas (the paper's gas energy
+    // carries u.(b grad P_cr) with no matching CR term), then floor. The floors' energy was not
+    // carried by the transport fluxes, so the gas pays for it. f_c (signed) is not floored.
+    Real ecn = u0_(m,ICRE,k,j,i) - beta_dt*divE - dKin;
+    Real epn = u0_(m,IAWP,k,j,i) - beta_dt*divAP;
+    Real emn = u0_(m,IAWM,k,j,i) - beta_dt*divAM;
+    Real ec_f = creos_.FloorSlot(ICRE, ecn);
+    Real ep_f = creos_.FloorSlot(IAWP, epn);
+    Real em_f = creos_.FloorSlot(IAWM, emn);
+    Real floor_inj = (ec_f - ecn) + (ep_f - epn) + (em_f - emn);
+
+    // one gas energy update per cell, after the floors: kinetic change from the momentum kick,
+    // less the floor injection
+    mu0_(m,IEN,k,j,i) += dKin - floor_inj;
+
+    u0_(m,ICRE,k,j,i) = ec_f;
+    u0_(m,ICRF,k,j,i) = f - beta_dt*divf;
+    u0_(m,IAWP,k,j,i) = ep_f;
+    u0_(m,IAWM,k,j,i) = em_f;
   });
 
   return TaskStatus::complete;
@@ -374,8 +383,7 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
   Real alpha_const = alpha;
   Real c = v_max;
   Real y = gamma_cr;
-  DvceArray5D<Real> w0_ = pmy_pack->pmhd->w0;
-  DvceArray5D<Real> mu0_ = pmy_pack->pmhd->u0;  // gas energy, MHD u0
+  DvceArray5D<Real> mu0_ = pmy_pack->pmhd->u0;  // gas momentum and energy, MHD u0
   DvceArray5D<Real> bcc_ = pmy_pack->pmhd->bcc0;
   Real gam_fl = pmy_pack->pmhd->peos->eos_data.gamma;
   // with <units>, per-cell chi and alpha scale with B, P, rho; without, they are constants
@@ -387,9 +395,10 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     Bfac = std::sqrt(4.0*M_PI*pu->pressure_cgs());
     alpha_unit = pu->velocity_cgs()*pu->pressure_cgs()*pu->time_cgs();
   }
-  Real atol_ = atol;
   Real rtol_ = rtol;
   CREOS_Data creos_ = pcreos->eos_data;
+  // absolute tolerance per slot (ICRE, ICRF, IAWP, IAWM), from the floors of the CR state
+  const Real atl[4] = {creos_.efloor, creos_.efloor, creos_.wfloor, creos_.wfloor};
   Real gs = 1.0 - 1.0/std::sqrt(2.0);  // gamma_s of the two-stage scheme
   const int max_src_iter = 5000000;      // per-cell cap on adaptive substeps
   auto u0_ = u0;
@@ -402,12 +411,17 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
 
   par_for("craw_src", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
-    // per-cell coefficients from the local state at the start of this source step, so the
-    // temperature used for alpha is the start-of-step value. Without <units>, chi and alpha
-    // keep their input values (x_const, alpha_const).
-    Real rho = w0_(m,IDN,k,j,i);
-    Real p = (gam_fl - 1.0)*w0_(m,IEN,k,j,i);  // IEN of the primitive state is eint
+    // per-cell coefficients from the conserved gas state at the start of this subcycle, so the
+    // temperature used for alpha is the start-of-subcycle value. The density and thermal energy
+    // are read here, before this cell's own update below. eint = E - kinetic - magnetic, the
+    // relation the EOS uses (ideal_mhd.cpp). Without <units>, chi and alpha keep their input
+    // values (x_const, alpha_const).
+    Real rho = mu0_(m,IDN,k,j,i);
+    Real mx = mu0_(m,IM1,k,j,i), my = mu0_(m,IM2,k,j,i), mz = mu0_(m,IM3,k,j,i);
     Real bx = bcc_(m,IBX,k,j,i), by = bcc_(m,IBY,k,j,i), bz = bcc_(m,IBZ,k,j,i);
+    Real e_k = (mx*mx + my*my + mz*mz)/(2.0*rho);
+    Real e_m = 0.5*(bx*bx + by*by + bz*bz);
+    Real p = (gam_fl - 1.0)*(mu0_(m,IEN,k,j,i) - e_k - e_m);
     Real bhl = sqrt(bx*bx + by*by + bz*bz);
     Real v = bhl/sqrt(rho);                            // v_A = B/sqrt(rho), code units
     Real x = x_const, alpha = alpha_const;
@@ -498,11 +512,16 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       Real Unp1[4];
       solve(Ur, gs*dtsrc, rhs_f, Unp1);
 
-      // error: max over the four variables of |Up - Un+1| / (atol + rtol max(|Up|,|Un+1|))
+      // error: max over the four variables of |Up - Un+1| / (atol_n + rtol max(|Up|,|Un+1|)),
+      // with atol_n the floor of that slot: efloor for E_c and f_c, wfloor for E_+- (atl above).
+      // A slot that did not change contributes no error, so 0/0 cannot occur.
       Real err = 0.0;
       for (int n = 0; n < 4; ++n) {
-        Real scale = atol_ + rtol_*fmax(fabs(Up[n]), fabs(Unp1[n]));
-        err = fmax(err, fabs(Up[n] - Unp1[n])/scale);
+        Real diff = fabs(Up[n] - Unp1[n]);
+        if (diff > 0.0) {
+          Real scale = atl[n] + rtol_*fmax(fabs(Up[n]), fabs(Unp1[n]));
+          err = fmax(err, diff/scale);
+        }
       }
 
       // controller, standard form: factor = 0.9/sqrt(err)
@@ -516,8 +535,20 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       dtsrc = dtsrc*fac;
     }
 
-    // floors on the positive-definite energies. f_c is signed and is not floored.
-    Real Ec_new  = creos_.FloorSlot(ICRE, U[0]);
+    // Gas momentum over the source step (paper Sec. 3.3): Delta(rho u) = -(b/c^2) Delta(f_cr),
+    // the same form as the transport kick. Only this cell is written, by this thread.
+    Real bi_s = BnCell(bcc_, m, k, j, i);
+    Real dm = -(bi_s/(c*c))*(U[1] - Un[1]);
+    Real rho_s = mu0_(m,IDN,k,j,i);
+    Real m0_s = mu0_(m,IM1,k,j,i);
+    Real m1_s = m0_s + dm;
+    mu0_(m,IM1,k,j,i) = m1_s;
+    // kinetic energy the momentum change gives the gas; the CR pay it, as in Sub_RKUpdate
+    Real dKin_s = (m1_s*m1_s - m0_s*m0_s)/(2.0*rho_s);
+
+    // floors on the positive-definite energies, after the kinetic payment. f_c is signed and is
+    // not floored.
+    Real Ec_new  = creos_.FloorSlot(ICRE, U[0] - dKin_s);
     Real Ea_p_new = creos_.FloorSlot(IAWP, U[2]);
     Real Ea_m_new = creos_.FloorSlot(IAWM, U[3]);
     u0_(m,ICRE,k,j,i) = Ec_new;
@@ -525,12 +556,9 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     u0_(m,IAWP,k,j,i) = Ea_p_new;
     u0_(m,IAWM,k,j,i) = Ea_m_new;
 
-    // Thermal energy transfer over the source step (paper Sec. 3.3, Eq. 416):
-    //   Delta(eps_th) = -Delta(eps_cr + eps_a+ + eps_a-)
-    // Uses the floored final values, so the gas gains exactly what the wave and CR energy
-    // lost, including any floor injection. Written once per cell by this thread. The kinetic
-    // energy change is separate (Sub_RKUpdate), so the total gas IEN change here is thermal.
-    // Landau heating is part of the wave-energy loss and is included automatically.
+    // Gas energy takes the total change of CR and wave energy over the source step, with sign
+    // reversed (paper Sec. 3.3). That covers the thermal part, the kinetic part (through the CR
+    // payment above) and any floor injection. Landau heating is included here.
     Real dE = (Ec_new - Un[0]) + (Ea_p_new - Un[2]) + (Ea_m_new - Un[3]);
     mu0_(m,IEN,k,j,i) -= dE;
   });

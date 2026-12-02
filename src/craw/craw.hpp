@@ -70,8 +70,9 @@ class CosmicRayAW {
   Real v_max;               // reduced speed of light for the CR f_c equation
   Real lorentz;            // Lorentz factor of the mono-energetic CR bin (fixed)
   Real alpha;               // nonlinear Landau damping coefficient, used only without <units>
-  Real atol;                // absolute tolerance for the source-term error estimate
-  Real rtol;                // relative tolerance for the source-term error estimate
+  // source-term error tolerance: absolute part is the slot's floor (efloor, wfloor), relative
+  // part is rtol (default 1e-2)
+  Real rtol;
   CREOS *pcreos;            // CR equation of state: pressures and floors (owns the floors)
   Real m_cr;                // CR particle mass (g), default proton mass
   Real chi;                 // gyroresonant chi, used only without <units> (code units)
@@ -89,6 +90,8 @@ class CosmicRayAW {
   DvceFaceFld5D<Real> uflx;     // spatial fluxes on zone faces (exchanged)
   DvceFaceFld5D<Real> uflx_aniso;  // anisotropic transport fluxes on zone faces
                                    // (x1: ICRF holds the Riemann star value f_c*, not S f_c*)
+  DvceArray4D<Real> ec_sub;        // register: E_c at the start of each anisotropic subcycle.
+                                   // Sub_RKUpdate reads neighbouring E_c here, never from u0
 
   // adiabatic CR step (2010 Sec. 2.1), used with MHD. Reconstructed L/R states of u0 for
   // each face direction, filled by ReconDispatch with the MHD reconstruction method.
@@ -113,6 +116,7 @@ class CosmicRayAW {
   // functions...
   void AssembleCRAWTasks(std::map<std::string, std::shared_ptr<TaskList>> tl);
   TaskID CRAWFluidFluxDependency(TaskID &own_copyu);
+  int NSubcycles(Real dt_step);  // CR subcycles per fluid step, capped at the CR CFL
   // ...in "before_stagen" task list
   TaskStatus InitRecv(Driver *pdrive, int stage);
   // ...in "stagen" task list

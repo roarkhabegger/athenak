@@ -1,15 +1,15 @@
-# craw test 1: uniform 1-D background, periodic.
-# vx = 0.5, Bx = 1, chi = 2.4e8, impulse = none
+# craw test 1: uniform CR-Alfven state, drift = 1 (flux = 1 v_A (E_c + P_c)).
+# Units: length pc, time kyr, density m_p/cm^3.
 
 <comment>
-problem   = craw uniform background (test 1)
+problem   = craw uniform, drift 1 (test 1)
 
 <job>
 basename  = craw1_uni
 
 <mesh>
 nghost    = 3
-nx1       = 64
+nx1       = 128
 x1min     = 0.0
 x1max     = 1.0
 ix1_bc    = periodic
@@ -28,7 +28,7 @@ ix3_bc    = periodic
 ox3_bc    = periodic
 
 <meshblock>
-nx1       = 64
+nx1       = 128
 nx2       = 1
 nx3       = 1
 
@@ -37,8 +37,13 @@ evolution  = dynamic
 integrator = rk2
 cfl_number = 0.3
 nlim       = -1
-tlim       = 0.1
+tlim       = 40.0
 ndiag      = 1
+
+<units>
+length_cgs = 3.0856775809623245e18
+mass_cgs   = 4.91417e31
+time_cgs   = 3.15576e10
 
 <mhd>
 eos       = ideal
@@ -49,37 +54,35 @@ dfloor    = 1.0e-8
 pfloor    = 1.0e-8
 
 <craw>
-v_max     = 100.0
+v_max     = 1.0226
 lorentz   = 2.0
-ncr_sub   = 50
-atol      = 1.0e-8
+ncr_sub   = 2
 rtol      = 1.0e-6
 efloor    = 1.0e-12
 wfloor    = 1.0e-12
-chi       = 1e4
-alpha     = 1.0
 
 <problem>
-pgen_name = craw_gaussian
+pgen_name = craw_gri
+vA        = 10.0
 rho       = 1.0
-vx        = 0.5
-Bx        = 1.0
-pgas      = 1.0
-bkg       = 1.0
-bkgw      = 1.0e-3
-impulse   = 0
+T         = 1.0e4
+vx        = 0.0
+ecB       = 2.0
+ewp       = 1.0e-6
+ewm       = 0.0
+drift     = 1.0
 
 <output1>
 file_type = hst
 dcycle    = 1
-data_format = %12.5e
+data_format = %12.12e
 
 <output2>
 file_type = tab
 variable  = mhd_w
-dt        = 0.1
+dt        = 0.5
 
 <output3>
 file_type = tab
 variable  = craw_u
-dt        = 0.1
+dt        = 0.5

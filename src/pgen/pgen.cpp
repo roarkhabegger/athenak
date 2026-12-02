@@ -1020,6 +1020,10 @@ void ProblemGenerator::CallProblemGenerator(ParameterInput *pin, bool is_restart
     GaussLegendre(pin, is_restart);
   } else if (pgen_fun_name.compare("craw_gaussian") == 0) {
     CRAWGaussian(pin, is_restart);
+  } else if (pgen_fun_name.compare("craw_gri") == 0) {
+    CRAWGri(pin, is_restart);
+  } else if (pgen_fun_name.compare("craw_shock_tube") == 0) {
+    CRAWShockTube(pin, is_restart);
 
   } else {
     // name not set on command line or input file, print warning and quit

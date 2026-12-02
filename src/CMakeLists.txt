@@ -155,6 +155,8 @@ add_executable(
         pgen/tests/binary_gravity.cpp
         pgen/tests/be_collapse.cpp
         pgen/tests/craw_gaussian.cpp
+        pgen/tests/craw_gri.cpp
+        pgen/tests/craw_shock_tube.cpp
 
         pgen/unit_tests/eos_compose.cpp
         pgen/unit_tests/gauss_legendre.cpp

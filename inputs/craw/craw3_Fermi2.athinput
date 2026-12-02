@@ -1,15 +1,15 @@
-# craw test 3: top-hat CR injection, streaming-dominated.
-# Bx = 10, chi = 2.4e7, impulse = top
+# craw test 3: second-order Fermi process (paper Sec. 4.1, second setup).
+# Units: length pc, time kyr, density m_p/cm^3.
 
 <comment>
-problem   = craw top-hat, streaming-dominated (test 3)
+problem   = craw second-order Fermi (test 3)
 
 <job>
-basename  = craw3_str_top
+basename  = craw3_Fermi2
 
 <mesh>
 nghost    = 3
-nx1       = 128
+nx1       = 16
 x1min     = 0.0
 x1max     = 1.0
 ix1_bc    = periodic
@@ -28,7 +28,7 @@ ix3_bc    = periodic
 ox3_bc    = periodic
 
 <meshblock>
-nx1       = 128
+nx1       = 16
 nx2       = 1
 nx3       = 1
 
@@ -37,8 +37,13 @@ evolution  = dynamic
 integrator = rk2
 cfl_number = 0.3
 nlim       = -1
-tlim       = 0.1
+tlim       = 30.0
 ndiag      = 1
+
+<units>
+length_cgs = 3.0856775809623245e18
+mass_cgs   = 4.91417e31
+time_cgs   = 3.15576e10
 
 <mhd>
 eos       = ideal
@@ -49,40 +54,35 @@ dfloor    = 1.0e-8
 pfloor    = 1.0e-8
 
 <craw>
-v_max     = 200.0
+v_max     = 1.0226
 lorentz   = 2.0
-ncr_sub   = 20
-atol      = 1.0e-8
-rtol      = 1.0e-6
+ncr_sub   = 2
+rtol      = 1.0e-2
 efloor    = 1.0e-12
 wfloor    = 1.0e-12
-chi       = 2.4e7
-alpha     = 7.8e2
 
 <problem>
-pgen_name = craw_gaussian
+pgen_name = craw_gri
+vA        = 10.0
 rho       = 1.0
+T         = 1.0e4
 vx        = 0.0
-Bx        = 10.0
-pgas      = 1.0
-bkg       = 1.0
-bkgw      = 1.0e-6
-impulse   = 2
-amp       = 1.0
-x0        = 0.5
-sigma     = 0.1
+ecB       = 2.0
+ewp       = 1.0e-4
+ewm       = 1.0e-4
+drift     = 0.5
 
 <output1>
 file_type = hst
 dcycle    = 1
-data_format = %12.5e
+data_format = %12.12e
 
 <output2>
 file_type = tab
 variable  = mhd_w
-dt        = 0.01
+dt        = 0.5
 
 <output3>
 file_type = tab
 variable  = craw_u
-dt        = 0.01
+dt        = 0.5

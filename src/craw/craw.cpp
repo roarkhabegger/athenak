@@ -42,9 +42,15 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
   has_units = (pu != nullptr);
   const Real proton_mass_g = 1.67262192e-24;   // g
   const Real c_cgs = 2.99792458e10;            // cm/s
-  // v_max default 100 code velocities; capped at c only when c is known in code units
-  v_max = pin->GetOrAddReal("craw","v_max",100.0);
-  if (has_units) v_max = std::min(pu->speed_of_light(), v_max);
+  // v_max is the reduced speed of light, read as a multiple of the actual speed of light:
+  // v_max [code velocity] = value * c / v_unit, with c / v_unit = pu->speed_of_light().
+  // Without <units> the speed of light is not known in code units, so the value is taken as a
+  // code velocity.
+  if (has_units) {
+    v_max = pin->GetReal("craw","v_max")*pu->speed_of_light();
+  } else {
+    v_max = pin->GetOrAddReal("craw","v_max",100.0);
+  }
   // lorentz and m_cr set the CR bin and do not change with the fluid
   lorentz = pin->GetOrAddReal("craw","lorentz",2.0);
   N_cr = pin->GetOrAddInteger("craw","ncr_sub",2);  // CR substeps per fluid step (even)
@@ -56,8 +62,7 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
               << std::endl;
     std::exit(EXIT_FAILURE);
   }
-  atol = pin->GetOrAddReal("craw","atol",1.0e-8);
-  rtol = pin->GetOrAddReal("craw","rtol",1.0e-6);
+  rtol = pin->GetOrAddReal("craw","rtol",1.0e-2);
   // CR pressures and floors live in the CR equation of state (creos.hpp)
   pcreos = new CREOS(pin);
 
@@ -81,13 +86,16 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
     std::exit(EXIT_FAILURE);
   }
   if (has_units) {
-    // chi with B_gauss left out, in code units. The gyroresonant force has c^3 with the actual
-    // speed of light.
-    chi_coef = (3.0*M_PI/8.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs*c_cgs)
-               * SQR(pu->velocity_cgs())*pu->time_cgs()*pu->density_cgs()
-               * SQR(pu->velocity_cgs());
-    // alpha with B_gauss and sqrt(kT/m_p) left out
-    alpha_coef = (std::sqrt(M_PI)/4.0)*4.803e-10/(lorentz*proton_mass_g*c_cgs*c_cgs);
+    // chi = chi_coef / B_gauss, in code units. Paper: chi = (3 pi/8) * 3 e / (gamma m c^3 B),
+    // with the actual speed of light (c^3 is not a reduced-c factor). The integrator advances in
+    // code time, so a physical rate R [1/s] is R*t_unit per code time. Hence the code-unit chi is
+    // chi_cgs * v_unit^2 * p_unit * t_unit, and chi * v_A^2 * T is a rate per code time.
+    chi_coef = 3.0*(3.0*M_PI/8.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs*c_cgs)
+               * SQR(pu->velocity_cgs())*pu->pressure_cgs()*pu->time_cgs();
+    // alpha = alpha_coef / B_gauss * sqrt(P/rho)_code * alpha_unit, from the paper's
+    // Q = alpha eps^2 with alpha = (sqrt(pi)/4) e / (gamma m c^2 B) sqrt(P/rho). Same CR mass m
+    // as chi.
+    alpha_coef = (std::sqrt(M_PI)/4.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs);
   }
 
   if (!has_units) {
@@ -115,6 +123,7 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
   Kokkos::realloc(uflx_aniso.x1f, nmb, nvars, ncells3, ncells2, ncells1+1);
   Kokkos::realloc(uflx_aniso.x2f, nmb, nvars, ncells3, ncells2+1, ncells1);
   Kokkos::realloc(uflx_aniso.x3f, nmb, nvars, ncells3+1, ncells2, ncells1);
+  Kokkos::realloc(ec_sub, nmb, ncells3, ncells2, ncells1);
 
   // adiabatic CR step: reconstructed L/R cell states and face outputs, all directions
   Kokkos::realloc(wl_cr, nmb, nvars, ncells3, ncells2, ncells1);
@@ -139,6 +148,25 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
 
 //----------------------------------------------------------------------------------------
 // destructor
+
+//----------------------------------------------------------------------------------------
+//! \fn int CosmicRayAW::NSubcycles
+//! \brief Number of CR subcycles per fluid step: even, at least 2. The step is
+//! dt = min(N_cr dt_cr,req, dt_mhd), so when the fluid limit sets the step, subcycles finer than
+//! the CR CFL are wasted. The count is therefore capped at floor(dt_step / dt_cr,req), with
+//! dt_cr,req = cfl * dx_min / (v_max sqrt(gamma_cr - 1)), so each subcycle stays at least
+//! dt_cr,req. The step itself is unchanged.
+
+int CosmicRayAW::NSubcycles(Real dt_step) {
+  auto &ms = pmy_pack->pmb->mb_size.h_view(0);
+  Real dxmin = ms.dx1;
+  if (pmy_pack->pmesh->multi_d) dxmin = std::min(dxmin, ms.dx2);
+  if (pmy_pack->pmesh->three_d) dxmin = std::min(dxmin, ms.dx3);
+  Real dt_cr_req = pmy_pack->pmesh->cfl_no*dxmin/(v_max*std::sqrt(gamma_cr - 1.0));
+  int nmax = static_cast<int>(std::floor(dt_step/dt_cr_req));
+  int n = std::min(N_cr, nmax);
+  return std::max(2, 2*(n/2));
+}
 
 CosmicRayAW::~CosmicRayAW() {
   delete pbval_u;

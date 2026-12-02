@@ -52,7 +52,6 @@ pfloor    = 1.0e-8
 v_max     = 200.0
 lorentz   = 2.0
 ncr_sub   = 20
-atol      = 1.0e-8
 rtol      = 1.0e-6
 efloor    = 1.0e-12
 wfloor    = 1.0e-12

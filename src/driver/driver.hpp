@@ -86,6 +86,7 @@ class Driver {
   void SetSTSStage(int stage);
   void EndSTSSweep();
   void OutputCycleDiagnostics(Mesh *pm);
+  void RefreshGasPrimitives(Mesh *pm);  // MHD primitives after a CR subcycle block
   Real UpdateWallClock();
 };
 #endif // DRIVER_DRIVER_HPP_
