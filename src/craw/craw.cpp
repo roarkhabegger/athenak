@@ -63,6 +63,17 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
     std::exit(EXIT_FAILURE);
   }
   rtol = pin->GetOrAddReal("craw","rtol",1.0e-2);
+  // source integrator: semi (the semi-implicit predictor/corrector) or exp (exponential)
+  std::string src_int = pin->GetOrAddString("craw","src_int","semi");
+  if (src_int == "exp") {
+    src_exp = true;
+  } else if (src_int == "semi") {
+    src_exp = false;
+  } else {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << "<craw> src_int must be semi or exp" << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   // CR pressures and floors live in the CR equation of state (creos.hpp)
   pcreos = new CREOS(pin);
 

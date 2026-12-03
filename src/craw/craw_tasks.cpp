@@ -396,6 +396,7 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     alpha_unit = pu->velocity_cgs()*pu->pressure_cgs()*pu->time_cgs();
   }
   Real rtol_ = rtol;
+  bool use_exp = src_exp;  // src_int = exp: exponential predictor/corrector
   CREOS_Data creos_ = pcreos->eos_data;
   // absolute tolerance per slot (ICRE, ICRF, IAWP, IAWM), from the floors of the CR state
   const Real atl[4] = {creos_.efloor, creos_.efloor, creos_.wfloor, creos_.wfloor};
@@ -444,7 +445,7 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     // R[V] * V for a state V, and the block solve (I - c*dt*R[V]) X = rhs.
     // The 4x4 R has the block structure of the matrix in the scheme: (E_c,f_c) rows
     // depend only on (E_c,f_c) and the frozen E_+-; E_+- rows are diagonal in E_+-.
-    auto solve = [&](const Real *V, Real cdt, const Real *rhs, Real *X) {
+    auto solve_imp = [&](const Real *V, Real cdt, const Real *rhs, Real *X) {
       Real Ec = V[0], fc = V[1], Ep = V[2], Em = V[3];
       Real R11 = v*v*x*y*(Ep+Em),  R12 = -v*x*(Ep-Em);
       Real R21 = c*c*v*x*y*(Ep-Em), R22 = -c*c*x*(Ep+Em);
@@ -462,6 +463,43 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       // scalar solves for E_+ and E_-, with the (E_c, f_c) result moved to the right side
       X[2] = (rhs[2] + cdt*(R31*X[0] + R32*X[1]))/(1.0 - cdt*R33);
       X[3] = (rhs[3] + cdt*(R41*X[0] + R42*X[1]))/(1.0 - cdt*R44);
+    };
+
+    // phi_1(z) = (e^z - 1)/z, with the series 1 + z/2 + z^2/6 for |z| < 1e-4
+    auto phi_1 = [](Real z) {
+      return (fabs(z) >= 1.0e-4) ? (Kokkos::exp(z) - 1.0)/z : 1.0 + z/2.0 + z*z/6.0; };
+
+    // Rate coefficients of the state V, multiplied by the time weight dtw, stored in K:
+    //   K0, K1: scalar exponents of E_+ and E_- (lambda_+, lambda_-)
+    //   K2, K3: phi_1 arguments for the E_c rates from E_+ and E_-
+    //   K4, K5: forcing of E_c from f_cr (plus and minus)
+    //   K6, K7: phi_1 arguments for the f_cr rates from E_+ and E_-
+    //   K8, K9: forcing of f_cr from E_c (plus and minus)
+    auto ratecoef = [&](const Real *V, Real dtw, Real *K) {
+      Real Ec = V[0], fc = V[1], Ep = V[2], Em = V[3];
+      K[0] = dtw*(-v*v*x*y*Ec + v*x*fc - alpha*Ep);
+      K[1] = dtw*(-v*v*x*y*Ec - v*x*fc - alpha*Em);
+      K[2] = dtw*v*v*x*y*Ep;
+      K[3] = dtw*v*v*x*y*Em;
+      K[4] = dtw*v*x*Ep;
+      K[5] = dtw*v*x*Em;
+      K[6] = -dtw*c*c*x*Ep;
+      K[7] = -dtw*c*c*x*Em;
+      K[8] = dtw*c*c*v*x*y*Ep;
+      K[9] = -dtw*c*c*v*x*y*Em;
+    };
+
+    // Exponential step from the base state B with the rate coefficients K:
+    //   E_+ and E_-: scalar exponentials exp(K0), exp(K1)
+    //   E_c and f_cr: exponential-Euler increments, one phi_1 term for the plus and one for the
+    //   minus part of the coupling
+    auto expstep = [&](const Real *B, const Real *K, Real *X) {
+      X[2] = B[2]*Kokkos::exp(K[0]);
+      X[3] = B[3]*Kokkos::exp(K[1]);
+      X[0] = B[0] + phi_1(K[2])*(K[2]*B[0] - K[4]*B[1])
+                  + phi_1(K[3])*(K[3]*B[0] + K[5]*B[1]);
+      X[1] = B[1] + phi_1(K[6])*(K[6]*B[1] + K[8]*B[0])
+                  + phi_1(K[7])*(K[7]*B[1] + K[9]*B[0]);
     };
 
     // R[V]*W for a vector W (used in the explicit parts of the final stage)
@@ -492,25 +530,37 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       }
       if (t + dtsrc > dt_src) dtsrc = dt_src - t;  // do not step past the stage end
 
-      // 1. predictor: (I - dt R[U]) Up = U
-      Real Up[4];
-      solve(U, dtsrc, U, Up);
+      Real Up[4], Unp1[4];
+      if (use_exp) {
+        // exponential predictor U* = exp(dt R(U)) U; corrector Un+1 = exp{dt/2 [R(U) + R(U*)]} U,
+        // with the rates averaged (the coefficients of the two rate states are averaged)
+        Real Kp[10], Ka[10], Kb[10];
+        ratecoef(U, dtsrc, Kp);
+        expstep(U, Kp, Up);
+        ratecoef(U, 0.5*dtsrc, Ka);
+        ratecoef(Up, 0.5*dtsrc, Kb);
+        for (int n = 0; n < 10; ++n) Kb[n] += Ka[n];
+        expstep(U, Kb, Unp1);
+      } else {
+        // semi-implicit predictor, midpoint and corrector (existing scheme)
+        // 1. predictor: (I - dt R[U]) Up = U
+        solve_imp(U, dtsrc, U, Up);
 
-      // 2. midpoint state Ur = (U + Up)/2
-      Real Ur[4];
-      for (int n = 0; n < 4; ++n) Ur[n] = 0.5*(U[n] + Up[n]);
+        // 2. midpoint state Ur = (U + Up)/2
+        Real Ur[4];
+        for (int n = 0; n < 4; ++n) Ur[n] = 0.5*(U[n] + Up[n]);
 
-      // 3. corrector: (I - gs*dt R[Ur]) U* = U
-      Real Ustar[4];
-      solve(Ur, gs*dtsrc, U, Ustar);
+        // 3. corrector: (I - gs*dt R[Ur]) U* = U
+        Real Ustar[4];
+        solve_imp(Ur, gs*dtsrc, U, Ustar);
 
-      // 4. final: (I - gs*dt R[Ur]) Un+1 = U + (1-gs) dt R[Ur] U*
-      Real RU[4];
-      Rmul(Ur, Ustar, RU);
-      Real rhs_f[4];
-      for (int n = 0; n < 4; ++n) rhs_f[n] = U[n] + (1.0-gs)*dtsrc*RU[n];
-      Real Unp1[4];
-      solve(Ur, gs*dtsrc, rhs_f, Unp1);
+        // 4. final: (I - gs*dt R[Ur]) Un+1 = U + (1-gs) dt R[Ur] U*
+        Real RU[4];
+        Rmul(Ur, Ustar, RU);
+        Real rhs_f[4];
+        for (int n = 0; n < 4; ++n) rhs_f[n] = U[n] + (1.0-gs)*dtsrc*RU[n];
+        solve_imp(Ur, gs*dtsrc, rhs_f, Unp1);
+      }
 
       // error: max over the four variables of |Up - Un+1| / (atol_n + rtol max(|Up|,|Un+1|)),
       // with atol_n the floor of that slot: efloor for E_c and f_c, wfloor for E_+- (atl above).

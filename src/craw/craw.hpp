@@ -73,6 +73,7 @@ class CosmicRayAW {
   // source-term error tolerance: absolute part is the slot's floor (efloor, wfloor), relative
   // part is rtol (default 1e-2)
   Real rtol;
+  bool src_exp;             // source integrator: true = exponential predictor/corrector (src_int = exp)
   CREOS *pcreos;            // CR equation of state: pressures and floors (owns the floors)
   Real m_cr;                // CR particle mass (g), default proton mass
   Real chi;                 // gyroresonant chi, used only without <units> (code units)

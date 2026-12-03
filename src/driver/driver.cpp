@@ -754,6 +754,7 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
                   << " s (" << 100.0*frac << "% of cpu time), "
                   << pcraw->nsubcycles << " subcycles, prescribed N_cr = " << pcraw->N_cr
                   << ", ave_N_cr = " << ave_ncr
+                  << ", src_int = " << (pcraw->src_exp ? "exp" : "semi")
                   << std::endl;
       }
     }
