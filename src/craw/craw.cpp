@@ -63,6 +63,16 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
     std::exit(EXIT_FAILURE);
   }
   rtol = pin->GetOrAddReal("craw","rtol",1.0e-2);
+  // constant-kappa mode (code units): when > 0 the wave energies are set from 1/(3 kappa chi)
+  // each source step instead of being integrated (paper: 1/(3 kappa_pm) = chi E_pm)
+  // kappa is given in cgs (cm^2/s); converted to code units once here, so each solver can use
+  // E_+- = 1/(3 kappa_code chi) with the chi it already computes.
+  Real kappa_cgs = pin->GetOrAddReal("craw","kappa",0.0);
+  if (has_units && kappa_cgs > 0.0) {
+    kappa_code = kappa_cgs*pu->time_cgs()/(pu->length_cgs()*pu->length_cgs());
+  } else {
+    kappa_code = kappa_cgs;
+  }
   // source integrator: semi (the semi-implicit predictor/corrector) or exp (exponential)
   std::string src_int = pin->GetOrAddString("craw","src_int","semi");
   if (src_int == "exp") {

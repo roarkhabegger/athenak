@@ -315,8 +315,6 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
 
     // E_c, E_+, E_-: conservative flux difference
     Real divE  = (flx1(m,ICRE,k,j,i+1) - flx1(m,ICRE,k,j,i))/dx1;
-    Real divAP = (flx1(m,IAWP,k,j,i+1) - flx1(m,IAWP,k,j,i))/dx1;
-    Real divAM = (flx1(m,IAWM,k,j,i+1) - flx1(m,IAWM,k,j,i))/dx1;
 
     // f_c: non-conservative fluctuations about the star values, plus H_i d_x E_c.
     //   D_L at right face i+1/2 = +S_{i+1/2} (f_i - f*_{i+1/2})
@@ -344,6 +342,8 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
     // carries u.(b grad P_cr) with no matching CR term), then floor. The floors' energy was not
     // carried by the transport fluxes, so the gas pays for it. f_c (signed) is not floored.
     Real ecn = u0_(m,ICRE,k,j,i) - beta_dt*divE - dKin;
+    Real divAP = (flx1(m,IAWP,k,j,i+1) - flx1(m,IAWP,k,j,i))/dx1;
+    Real divAM = (flx1(m,IAWM,k,j,i+1) - flx1(m,IAWM,k,j,i))/dx1;
     Real epn = u0_(m,IAWP,k,j,i) - beta_dt*divAP;
     Real emn = u0_(m,IAWM,k,j,i) - beta_dt*divAM;
     Real ec_f = creos_.FloorSlot(ICRE, ecn);
@@ -397,6 +397,8 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
   }
   Real rtol_ = rtol;
   bool use_exp = src_exp;  // src_int = exp: exponential predictor/corrector
+  Real kap = kappa_code;   // constant-kappa mode when > 0
+  bool kmode = (kap > 0.0);
   CREOS_Data creos_ = pcreos->eos_data;
   // absolute tolerance per slot (ICRE, ICRF, IAWP, IAWM), from the floors of the CR state
   const Real atl[4] = {creos_.efloor, creos_.efloor, creos_.wfloor, creos_.wfloor};
@@ -438,9 +440,14 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       }
     }
 
+    // constant-kappa mode: prescribed wave energy density, 1/(3 kappa chi) for both waves
+    Real Wpres = (kmode && x > 0.0) ? 1.0/(3.0*kap*x) : 0.0;
+
     // Un: stage-start state for this cell
     Real Un[4] = {u0_(m,ICRE,k,j,i), u0_(m,ICRF,k,j,i),
                   u0_(m,IAWP,k,j,i), u0_(m,IAWM,k,j,i)};
+    // constant-kappa mode: only the family along the CR flux is excited (f_cr >= 0: forward)
+    bool fplus = (Un[1] >= 0.0);
 
     // R[V] * V for a state V, and the block solve (I - c*dt*R[V]) X = rhs.
     // The 4x4 R has the block structure of the matrix in the scheme: (E_c,f_c) rows
@@ -461,8 +468,8 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       X[1] = (-a21*rhs[0] + a11*rhs[1])/det;
 
       // scalar solves for E_+ and E_-, with the (E_c, f_c) result moved to the right side
-      X[2] = (rhs[2] + cdt*(R31*X[0] + R32*X[1]))/(1.0 - cdt*R33);
-      X[3] = (rhs[3] + cdt*(R41*X[0] + R42*X[1]))/(1.0 - cdt*R44);
+      X[2] = kmode ? (fplus ? Wpres : 0.0) : (rhs[2] + cdt*(R31*X[0] + R32*X[1]))/(1.0 - cdt*R33);
+      X[3] = kmode ? (fplus ? 0.0 : Wpres) : (rhs[3] + cdt*(R41*X[0] + R42*X[1]))/(1.0 - cdt*R44);
     };
 
     // phi_1(z) = (e^z - 1)/z, with the series 1 + z/2 + z^2/6 for |z| < 1e-4
@@ -494,8 +501,8 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     //   E_c and f_cr: exponential-Euler increments, one phi_1 term for the plus and one for the
     //   minus part of the coupling
     auto expstep = [&](const Real *B, const Real *K, Real *X) {
-      X[2] = B[2]*Kokkos::exp(K[0]);
-      X[3] = B[3]*Kokkos::exp(K[1]);
+      X[2] = kmode ? (fplus ? Wpres : 0.0) : B[2]*Kokkos::exp(K[0]);
+      X[3] = kmode ? (fplus ? 0.0 : Wpres) : B[3]*Kokkos::exp(K[1]);
       X[0] = B[0] + phi_1(K[2])*(K[2]*B[0] - K[4]*B[1])
                   + phi_1(K[3])*(K[3]*B[0] + K[5]*B[1]);
       X[1] = B[1] + phi_1(K[6])*(K[6]*B[1] + K[8]*B[0])
@@ -518,6 +525,7 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
 
     // subcycle this cell from t = 0 to dt_src with its own adaptive step
     Real U[4] = {Un[0], Un[1], Un[2], Un[3]};
+    if (kmode) { U[2] = fplus ? Wpres : 0.0; U[3] = fplus ? 0.0 : Wpres; }
     Real t = 0.0;
     Real dtsrc = dt_src;  // first trial step is the full stage interval
     int niter = 0;

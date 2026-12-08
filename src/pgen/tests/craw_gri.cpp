@@ -84,6 +84,13 @@ void ProblemGenerator::CRAWGri(ParameterInput *pin, const bool restart) {
   Real ec = ecB*eB_cgs/pu->pressure_cgs();
   Real ewp = ewp_ratio*eB_cgs/pu->pressure_cgs();
   Real ewm = ewm_ratio*eB_cgs/pu->pressure_cgs();
+  // constant kappa (set in <craw>): the wave energies follow from 1/(3 kappa chi), with chi from
+  // the same field as the solvers, chi = chi_coef / B_gauss. Both waves get the same value.
+  if (pmbp->pcraw->kappa_code > 0.0) {
+    Real chi_code = pmbp->pcraw->chi_coef/B_cgs;
+    ewp = 1.0/(3.0*pmbp->pcraw->kappa_code*chi_code);
+    ewm = ewp;
+  }
   Real vA = vA_kms*pu->km_s();
   Real pc = (gamma_c - 1.0)*ec;
   Real fc = drift*vA*(ec + pc);
