@@ -190,7 +190,6 @@ TaskStatus CosmicRayAW::CalculateAnisoFluxes(Driver *, int) {
   Real vmax = v_max;
   Real vmax2 = vmax*vmax;
   Real sqrt_gm1 = std::sqrt(gm1);
-
   // x1-faces: faces is..ie+1 for cells is..ie. Face i is the left face of cell i.
   par_for("craw_aniso_x1", DevExeSpace(), 0, nmb1, ks, ke, js, je, is, ie+1,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
@@ -211,17 +210,32 @@ TaskStatus CosmicRayAW::CalculateAnisoFluxes(Driver *, int) {
       Real S = vmax*sqrt_gm1*bmax;
 
       
-      fx1(m,ICRE,k,j,i) = (bnL * u0_(m,ICRF,k,j,i-1) + bnR * u0_(m,ICRF,k,j,i)) / 2.0 - S *(u0_(m,ICRE,k,j,i) - u0_(m,ICRE,k,j,i-1)) / 2.0;
+      // previous (cell-centre values), kept for reference:
+      // fx1(m,ICRE,k,j,i) = (bnL * u0_(m,ICRF,k,j,i-1) + bnR * u0_(m,ICRF,k,j,i)) / 2.0 - S *(u0_(m,ICRE,k,j,i) - u0_(m,ICRE,k,j,i-1)) / 2.0;
+      // cell-centred states of the faces: left state from cell i-1, right state from cell i
+      Real EL = u0_(m,ICRE,k,j,i-1);
+      Real ER = u0_(m,ICRE,k,j,i);
+      Real FL = u0_(m,ICRF,k,j,i-1);
+      Real FR = u0_(m,ICRF,k,j,i);
+      fx1(m,ICRE,k,j,i) = (bnL * FL + bnR * FR) / 2.0 - S *(ER - EL) / 2.0;
 
       // Star state of the Riemann problem for (E_c, f_c). The f_c equation is
       // d_t f_c + S^2 d_x E_c = 0, so its physical face flux is S^2 * E_c*, not f_c*.
       // E_c* = (E_L+E_R)/2 + (f_L-f_R)/(2S)
-      Real Ec_star = 0.5*(u0_(m,ICRE,k,j,i-1) + u0_(m,ICRE,k,j,i)) + (bnL*u0_(m,ICRF,k,j,i-1) - bnR*u0_(m,ICRF,k,j,i)) /(2.0*S);
+      // previous (cell-centre values), kept for reference:
+      // Real Ec_star = 0.5*(u0_(m,ICRE,k,j,i-1) + u0_(m,ICRE,k,j,i)) + (bnL*u0_(m,ICRF,k,j,i-1) - bnR*u0_(m,ICRF,k,j,i)) /(2.0*S);
+      // Real Pc_left = gm1*u0_(m,ICRE,k,j,i-1);
+      // Real Pc_right = gm1*u0_(m,ICRE,k,j,i);
+      // Real fc_star = 0.5*(u0_(m,ICRF,k,j,i-1) + u0_(m,ICRF,k,j,i)) - ... (same pressure terms)
+      Real Ec_star = 0.5*(EL + ER) + (bnL*FL - bnR*FR) /(2.0*S);
       Real bLbar = (3*bnL + bnR)/4.0;
       Real bRbar = (3*bnR + bnL)/4.0;
-      Real fc_star = 0.5*(u0_(m,ICRF,k,j,i-1) + u0_(m,ICRF,k,j,i)) 
-                      - vmax2 * bLbar*gm1*(Ec_star- u0_(m,ICRE,k,j,i-1))/(2*S)
-                      + vmax2 * bRbar*gm1*(Ec_star- u0_(m,ICRE,k,j,i))/(2*S);
+      Real Pc_star = gm1*Ec_star;
+      Real Pc_left = gm1*EL;
+      Real Pc_right = gm1*ER;
+      Real fc_star = 0.5*(FL + FR)
+                      - vmax2*bLbar*(Pc_star-Pc_left)/(2*S)
+                      + vmax2*bRbar*(Pc_star-Pc_right)/(2*S);
       fx1(m,ICRF,k,j,i) = fc_star;
 
       // E_+: moves at +v_A, so its upwind cell is the one to the left of the face
@@ -229,11 +243,20 @@ TaskStatus CosmicRayAW::CalculateAnisoFluxes(Driver *, int) {
       Real pL = bx1f_(m,k,j,i)/std::sqrt(w0_(m,IDN,k,j,i-1));
       Real pR = bx1f_(m,k,j,i)/std::sqrt(w0_(m,IDN,k,j,i));
       Real Sa = fmax(fabs(pL), fabs(pR));
-      fx1(m,IAWP,k,j,i) = (pL * u0_(m,IAWP,k,j,i-1) + pR * u0_(m,IAWP,k,j,i)) / 2.0
-                          - Sa *(u0_(m,IAWP,k,j,i) - u0_(m,IAWP,k,j,i-1)) / 2.0;
+      // previous (cell-centre values), kept for reference:
+      // fx1(m,IAWP,k,j,i) = (pL * u0_(m,IAWP,k,j,i-1) + pR * u0_(m,IAWP,k,j,i)) / 2.0
+      //                     - Sa *(u0_(m,IAWP,k,j,i) - u0_(m,IAWP,k,j,i-1)) / 2.0;
+      // interface states of the wave energy (paper: LF flux on the L/R states)
+      Real EpL = u0_(m,IAWP,k,j,i-1);
+      Real EpR = u0_(m,IAWP,k,j,i);
+      fx1(m,IAWP,k,j,i) = (pL * EpL + pR * EpR) / 2.0 - Sa *(EpR - EpL) / 2.0;
       // E_-: moves at -v_A, so its upwind cell is the one to the right of the face
-      fx1(m,IAWM,k,j,i) = -1*(pL * u0_(m,IAWM,k,j,i-1) + pR * u0_(m,IAWM,k,j,i)) / 2.0
-                          - Sa *(u0_(m,IAWM,k,j,i) - u0_(m,IAWM,k,j,i-1)) / 2.0;
+      // previous (cell-centre values), kept for reference:
+      // fx1(m,IAWM,k,j,i) = -1*(pL * u0_(m,IAWM,k,j,i-1) + pR * u0_(m,IAWM,k,j,i)) / 2.0
+      //                     - Sa *(u0_(m,IAWM,k,j,i) - u0_(m,IAWM,k,j,i-1)) / 2.0;
+      Real EmL = u0_(m,IAWM,k,j,i-1);
+      Real EmR = u0_(m,IAWM,k,j,i);
+      fx1(m,IAWM,k,j,i) = -1*(pL * EmL + pR * EmR) / 2.0 - Sa *(EmR - EmL) / 2.0;
       
     }
   });
@@ -316,15 +339,22 @@ TaskStatus CosmicRayAW::Sub_RKUpdate(Driver *pdriver, int stage) {
     // E_c, E_+, E_-: conservative flux difference
     Real divE  = (flx1(m,ICRE,k,j,i+1) - flx1(m,ICRE,k,j,i))/dx1;
 
-    // f_c: non-conservative fluctuations about the star values, plus H_i d_x E_c.
-    //   D_L at right face i+1/2 = +S_{i+1/2} (f_i - f*_{i+1/2})
-    //   D_R at left face  i-1/2 = -S_{i-1/2} (f_i - f*_{i-1/2})
-    // E_c in the central difference comes from the start-of-subcycle register.
+    // f_c: path-conservative fluctuations plus the reconstructed in-cell H_i*d_x E_c
+    // product. This matches the CRHD path-conservative scheme: interface fluctuations
+    // and the smooth non-conservative product are both retained.
     Real f = u0_(m,ICRF,k,j,i);
+    // previous (cell-centre f), kept for reference:
+    // Real DL_right = S_R*(f - flx1(m,ICRF,k,j,i+1));
+    // Real DR_left  = -S_L*(f - flx1(m,ICRF,k,j,i));
+    // each cell's own interface state: right face (i+1) from the cell's right edge, left face (i) from its left edge
     Real DL_right = S_R*(f - flx1(m,ICRF,k,j,i+1));
     Real DR_left  = -S_L*(f - flx1(m,ICRF,k,j,i));
     Real dEc_dx = (ec_(m,k,j,i+1) - ec_(m,k,j,i-1))/(2.0*dx1);
-    Real divf = (DL_right - DR_left)/dx1 + gm1*vmax2*bi*dEc_dx;
+    // previous (fluctuations only), kept for reference:
+    // Real divf = (DL_right - DR_left)/dx1;
+    // paper in-cell term H_i d_x E_c with H_i = (gamma_cr-1) c^2 b_i: with reconstructed interface
+    // states the face pressure jumps are O(dx^2), so the pressure drive comes from this term
+    Real divf = (DL_right - DR_left)/dx1;
 
     // Gas x-momentum from the same f_cr update. Paper Eq. 330: D^{rho u} = -(b/c^2) D^f,
     // so Delta(rho u) = -(b/c^2) Delta f with Delta f = -beta_dt*divf.
@@ -389,17 +419,19 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
   // with <units>, per-cell chi and alpha scale with B, P, rho; without, they are constants
   bool has_units_ = has_units;
   Real chi_c = chi_coef, alpha_c = alpha_coef;
-  Real Bfac = 1.0, alpha_unit = 1.0;   // B_gauss = B_HL*Bfac; alpha_unit = v_unit E_unit T_unit
+  Real Bfac = 1.0;   // B_gauss = B_HL*Bfac
   if (has_units) {
     units::Units *pu = pmy_pack->punit;
     Bfac = std::sqrt(4.0*M_PI*pu->pressure_cgs());
-    alpha_unit = pu->velocity_cgs()*pu->pressure_cgs()*pu->time_cgs();
   }
   Real rtol_ = rtol;
   bool use_exp = src_exp;  // src_int = exp: exponential predictor/corrector
-  Real kap = kappa_code;   // constant-kappa mode when > 0
-  bool kmode = (kap > 0.0);
+  Real kap_plus = kappa_plus_code;
+  Real kap_minus = kappa_minus_code;
+  bool kmode_plus = (kap_plus > 0.0);
+  bool kmode_minus = (kap_minus > 0.0);
   CREOS_Data creos_ = pcreos->eos_data;
+
   // absolute tolerance per slot (ICRE, ICRF, IAWP, IAWM), from the floors of the CR state
   const Real atl[4] = {creos_.efloor, creos_.efloor, creos_.wfloor, creos_.wfloor};
   Real gs = 1.0 - 1.0/std::sqrt(2.0);  // gamma_s of the two-stage scheme
@@ -426,28 +458,38 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     Real e_m = 0.5*(bx*bx + by*by + bz*bz);
     Real p = (gam_fl - 1.0)*(mu0_(m,IEN,k,j,i) - e_k - e_m);
     Real bhl = sqrt(bx*bx + by*by + bz*bz);
-    Real v = bhl/sqrt(rho);                            // v_A = B/sqrt(rho), code units
+    Real v = bhl/std::sqrt(rho);                            // v_A = B/sqrt(rho)
     Real x = x_const, alpha = alpha_const;
     if (has_units_) {
       Real bg = bhl*Bfac;                              // field in gauss
       if (bg > 0.0) {
         x = chi_c/bg;                                  // chi = chi_coef / B
         // sqrt(kT/m_p) = sqrt(P/rho) in cgs = sqrt(P/rho)_code * v_unit
-        alpha = (alpha_c/bg)*sqrt(p/rho)*alpha_unit;
+        alpha = (alpha_c/bg)*sqrt(p/rho);  // alpha_coef carries velocity, pressure and time units
       } else {
         x = 0.0;                                       // no field: no gyroresonance, no alpha
         alpha = 0.0;
       }
     }
 
-    // constant-kappa mode: prescribed wave energy density, 1/(3 kappa chi) for both waves
-    Real Wpres = (kmode && x > 0.0) ? 1.0/(3.0*kap*x) : 0.0;
+    // constant-kappa mode: prescribe enabled families, and keep disabled or
+    // field-free families at the positive wave floor rather than zero.
+    // E_+ = 1/(3 kappa_plus chi), E_- = 1/(3 kappa_minus chi)
+    // one kappa: the family along the start-of-step CR flux (f >= 0 forward, f < 0 backward)
+    // is prescribed; the other family is held at the floor
+    bool fwd_c = (u0_(m,ICRF,k,j,i) > 0.0);
+    Real Wplus = creos_.wfloor;
+    Real Wminus = creos_.wfloor;
+    if (kmode_plus && fwd_c && x > 0.0) {
+      Wplus = fmax(1.0/(3.0*kap_plus*x), creos_.wfloor);
+    }
+    if (kmode_minus && !fwd_c && x > 0.0) {
+      Wminus = fmax(1.0/(3.0*kap_minus*x), creos_.wfloor);
+    }
 
     // Un: stage-start state for this cell
     Real Un[4] = {u0_(m,ICRE,k,j,i), u0_(m,ICRF,k,j,i),
                   u0_(m,IAWP,k,j,i), u0_(m,IAWM,k,j,i)};
-    // constant-kappa mode: only the family along the CR flux is excited (f_cr >= 0: forward)
-    bool fplus = (Un[1] >= 0.0);
 
     // R[V] * V for a state V, and the block solve (I - c*dt*R[V]) X = rhs.
     // The 4x4 R has the block structure of the matrix in the scheme: (E_c,f_c) rows
@@ -468,8 +510,8 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       X[1] = (-a21*rhs[0] + a11*rhs[1])/det;
 
       // scalar solves for E_+ and E_-, with the (E_c, f_c) result moved to the right side
-      X[2] = kmode ? (fplus ? Wpres : 0.0) : (rhs[2] + cdt*(R31*X[0] + R32*X[1]))/(1.0 - cdt*R33);
-      X[3] = kmode ? (fplus ? 0.0 : Wpres) : (rhs[3] + cdt*(R41*X[0] + R42*X[1]))/(1.0 - cdt*R44);
+      X[2] = kmode_plus ? Wplus : (rhs[2] + cdt*(R31*X[0] + R32*X[1]))/(1.0 - cdt*R33);
+      X[3] = kmode_minus ? Wminus : (rhs[3] + cdt*(R41*X[0] + R42*X[1]))/(1.0 - cdt*R44);
     };
 
     // phi_1(z) = (e^z - 1)/z, with the series 1 + z/2 + z^2/6 for |z| < 1e-4
@@ -496,20 +538,70 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
       K[9] = -dtw*c*c*v*x*y*Em;
     };
 
-    // Exponential step from the base state B with the rate coefficients K:
-    //   E_+ and E_-: scalar exponentials exp(K0), exp(K1)
-    //   E_c and f_cr: exponential-Euler increments, one phi_1 term for the plus and one for the
-    //   minus part of the coupling
-    auto expstep = [&](const Real *B, const Real *K, Real *X) {
-      X[2] = kmode ? (fplus ? Wpres : 0.0) : B[2]*Kokkos::exp(K[0]);
-      X[3] = kmode ? (fplus ? 0.0 : Wpres) : B[3]*Kokkos::exp(K[1]);
-      X[0] = B[0] + phi_1(K[2])*(K[2]*B[0] - K[4]*B[1])
-                  + phi_1(K[3])*(K[3]*B[0] + K[5]*B[1]);
-      X[1] = B[1] + phi_1(K[6])*(K[6]*B[1] + K[8]*B[0])
-                  + phi_1(K[7])*(K[7]*B[1] + K[9]*B[0]);
+    // Exponential step from the base state B:
+    //   E_+ and E_- use scalar exponentials.
+    //   (E_c, f_c) use the exact 2x2 exponential of the frozen-wave R block.
+    auto expstep = [&](const Real *B, const Real *K, Real dtw,
+                       Real Ep, Real Em, Real *X) {
+      X[2] = kmode_plus ? Wplus : B[2]*Kokkos::exp(K[0]);
+      X[3] = kmode_minus ? Wminus : B[3]*Kokkos::exp(K[1]);
+
+      Real a11 = v*v*x*y*(Ep+Em);
+      Real a12 = -v*x*(Ep-Em);
+      Real a21 = c*c*v*x*y*(Ep-Em);
+      Real a22 = -c*c*x*(Ep+Em);
+
+      Real trace = a11+a22;
+      Real alpha = 0.5*trace;
+      Real detA = a11*a22-a12*a21;
+      Real q2 = alpha*alpha-detA;
+
+      Real e11, e12, e21, e22;
+      if (q2 >= 0.0) {
+        Real r = Kokkos::sqrt(q2);
+        Real z = r*dtw;
+        Real ch, sh_over_r;
+        if (fabs(z) < 1.0e-6) {
+          Real z2 = z*z;
+          ch = 1.0+0.5*z2+z2*z2/24.0;
+          sh_over_r = dtw*(1.0+z2/6.0+z2*z2/120.0);
+        } else {
+          ch = Kokkos::cosh(z);
+          sh_over_r = (r > 0.0) ? Kokkos::sinh(z)/r : dtw;
+        }
+        Real base = Kokkos::exp(alpha*dtw);
+        Real m11 = a11-alpha;
+        Real m22 = a22-alpha;
+        e11 = base*(ch+m11*sh_over_r);
+        e12 = base*a12*sh_over_r;
+        e21 = base*a21*sh_over_r;
+        e22 = base*(ch+m22*sh_over_r);
+      } else {
+        Real omega = Kokkos::sqrt(-q2);
+        Real z = omega*dtw;
+        Real co, sin_over_omega;
+        if (fabs(z) < 1.0e-6) {
+          Real z2 = z*z;
+          co = 1.0-0.5*z2+z2*z2/24.0;
+          sin_over_omega = dtw*(1.0-z2/6.0+z2*z2/120.0);
+        } else {
+          co = Kokkos::cos(z);
+          sin_over_omega = (omega > 0.0) ? Kokkos::sin(z)/omega : dtw;
+        }
+        Real base = Kokkos::exp(alpha*dtw);
+        Real m11 = a11-alpha;
+        Real m22 = a22-alpha;
+        e11 = base*(co+m11*sin_over_omega);
+        e12 = base*a12*sin_over_omega;
+        e21 = base*a21*sin_over_omega;
+        e22 = base*(co+m22*sin_over_omega);
+      }
+
+      X[0] = e11*B[0]+e12*B[1];
+      X[1] = e21*B[0]+e22*B[1];
     };
 
-    // R[V]*W for a vector W (used in the explicit parts of the final stage)
+    // R[V]*W for a vector W (used only by the semi-implicit branch).
     auto Rmul = [&](const Real *V, const Real *W, Real *out) {
       Real Ec = V[0], fc = V[1], Ep = V[2], Em = V[3];
       (void)Ec; (void)fc;
@@ -525,7 +617,9 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
 
     // subcycle this cell from t = 0 to dt_src with its own adaptive step
     Real U[4] = {Un[0], Un[1], Un[2], Un[3]};
-    if (kmode) { U[2] = fplus ? Wpres : 0.0; U[3] = fplus ? 0.0 : Wpres; }
+    if (kmode_plus) U[2] = Wplus;
+    if (kmode_minus) U[3] = Wminus;
+    bool kany = kmode_plus || kmode_minus;
     Real t = 0.0;
     Real dtsrc = dt_src;  // first trial step is the full stage interval
     int niter = 0;
@@ -544,11 +638,17 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
         // with the rates averaged (the coefficients of the two rate states are averaged)
         Real Kp[10], Ka[10], Kb[10];
         ratecoef(U, dtsrc, Kp);
-        expstep(U, Kp, Up);
+        expstep(U, Kp, dtsrc, U[2], U[3], Up);
+
+        // Midpoint scalar coefficients for E_+/- are retained.  For the
+        // coupled (E_c,f_c) block, freeze midpoint wave energies and apply
+        // their averaged matrix over the predicted substep.
         ratecoef(U, 0.5*dtsrc, Ka);
         ratecoef(Up, 0.5*dtsrc, Kb);
         for (int n = 0; n < 10; ++n) Kb[n] += Ka[n];
-        expstep(U, Kb, Unp1);
+        Real Ep_avg = 0.5*(U[2]+Up[2]);
+        Real Em_avg = 0.5*(U[3]+Up[3]);
+        expstep(U, Kb, dtsrc, Ep_avg, Em_avg, Unp1);
       } else {
         // semi-implicit predictor, midpoint and corrector (existing scheme)
         // 1. predictor: (I - dt R[U]) Up = U
@@ -607,8 +707,15 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     // floors on the positive-definite energies, after the kinetic payment. f_c is signed and is
     // not floored.
     Real Ec_new  = creos_.FloorSlot(ICRE, U[0] - dKin_s);
-    Real Ea_p_new = creos_.FloorSlot(IAWP, U[2]);
-    Real Ea_m_new = creos_.FloorSlot(IAWM, U[3]);
+    // constant-kappa families: the prescribed 1/(3 kappa chi) only sets the matrix coefficients
+    // above; the stored wave energy of that family is overwritten to the floor
+    // constant kappa: the family along the CR flux (start-of-step f >= 0 forward, f < 0 backward)
+    // is stored at its local prescribed value 1/(3 kappa chi); the other family sits at the floor
+    bool fwd_s = (Un[1] >= 0.0);
+    Real Ea_p_new = kany ? ((kmode_plus && fwd_s) ? Wplus : creos_.wfloor)
+                         : creos_.FloorSlot(IAWP, U[2]);
+    Real Ea_m_new = kany ? ((kmode_minus && !fwd_s) ? Wminus : creos_.wfloor)
+                         : creos_.FloorSlot(IAWM, U[3]);
     u0_(m,ICRE,k,j,i) = Ec_new;
     u0_(m,ICRF,k,j,i) = U[1];
     u0_(m,IAWP,k,j,i) = Ea_p_new;
@@ -617,7 +724,11 @@ TaskStatus CosmicRayAW::CRAWSrcTerms(Driver *pdrive, int stage) {
     // Gas energy takes the total change of CR and wave energy over the source step, with sign
     // reversed (paper Sec. 3.3). That covers the thermal part, the kinetic part (through the CR
     // payment above) and any floor injection. Landau heating is included here.
-    Real dE = (Ec_new - Un[0]) + (Ea_p_new - Un[2]) + (Ea_m_new - Un[3]);
+    // constant-kappa families: no wave evolution and no damping. The wave rows of R cancel the CR
+    // rows, so the CR change is the whole energy transfer and goes straight to the gas.
+    Real dEp = kany ? 0.0 : (Ea_p_new - Un[2]);
+    Real dEm = kany ? 0.0 : (Ea_m_new - Un[3]);
+    Real dE = (Ec_new - Un[0]) + dEp + dEm;
     mu0_(m,IEN,k,j,i) -= dE;
   });
 

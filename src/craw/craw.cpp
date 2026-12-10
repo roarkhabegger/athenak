@@ -67,11 +67,18 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
   // each source step instead of being integrated (paper: 1/(3 kappa_pm) = chi E_pm)
   // kappa is given in cgs (cm^2/s); converted to code units once here, so each solver can use
   // E_+- = 1/(3 kappa_code chi) with the chi it already computes.
-  Real kappa_cgs = pin->GetOrAddReal("craw","kappa",0.0);
-  if (has_units && kappa_cgs > 0.0) {
-    kappa_code = kappa_cgs*pu->time_cgs()/(pu->length_cgs()*pu->length_cgs());
+  Real kappa_fallback_cgs = pin->GetOrAddReal("craw","kappa",0.0);
+  // one kappa per run: both families take the same code value, and the family that is
+  // prescribed is chosen per cell from the CR flux sign in CRAWSrcTerms
+  Real kappa_plus_cgs = kappa_fallback_cgs;
+  Real kappa_minus_cgs = kappa_fallback_cgs;
+  if (has_units) {
+    Real kappa_unit = pu->time_cgs()/(pu->length_cgs()*pu->length_cgs());
+    kappa_plus_code = kappa_plus_cgs*kappa_unit;
+    kappa_minus_code = kappa_minus_cgs*kappa_unit;
   } else {
-    kappa_code = kappa_cgs;
+    kappa_plus_code = kappa_plus_cgs;
+    kappa_minus_code = kappa_minus_cgs;
   }
   // source integrator: semi (the semi-implicit predictor/corrector) or exp (exponential)
   std::string src_int = pin->GetOrAddString("craw","src_int","semi");
@@ -107,16 +114,18 @@ CosmicRayAW::CosmicRayAW(MeshBlockPack *ppack, ParameterInput *pin) :
     std::exit(EXIT_FAILURE);
   }
   if (has_units) {
-    // chi = chi_coef / B_gauss, in code units. Paper: chi = (3 pi/8) * 3 e / (gamma m c^3 B),
+    // chi = chi_coef / B_gauss, in code units. Paper Sec. 3.1: 1/(3 kappa) = (3 pi/8) e B/(gamma m c^3) E/B^2,
+    // so chi = (3 pi/8) e/(gamma m c^3 B). 
     // with the actual speed of light (c^3 is not a reduced-c factor). The integrator advances in
     // code time, so a physical rate R [1/s] is R*t_unit per code time. Hence the code-unit chi is
     // chi_cgs * v_unit^2 * p_unit * t_unit, and chi * v_A^2 * T is a rate per code time.
-    chi_coef = 3.0*(3.0*M_PI/8.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs*c_cgs)
+    chi_coef = (3.0*M_PI/8.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs*c_cgs)
                * SQR(pu->velocity_cgs())*pu->pressure_cgs()*pu->time_cgs();
     // alpha = alpha_coef / B_gauss * sqrt(P/rho)_code * alpha_unit, from the paper's
     // Q = alpha eps^2 with alpha = (sqrt(pi)/4) e / (gamma m c^2 B) sqrt(P/rho). Same CR mass m
     // as chi.
-    alpha_coef = (std::sqrt(M_PI)/4.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs);
+    alpha_coef = (std::sqrt(M_PI)/4.0)*4.803e-10/(lorentz*m_cr*c_cgs*c_cgs)
+                 * pu->velocity_cgs()*pu->pressure_cgs()*pu->time_cgs();
   }
 
   if (!has_units) {

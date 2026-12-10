@@ -21,8 +21,8 @@
 //!   ewml, ewmr   - backward Alfven wave energy E_- (default 0)
 //!
 //! CR flux, set from each side's own state:
-//!   f_c = v_A (E_c + P_c),  v_A = bx/sqrt(rho),  P_c = (gamma_cr - 1) E_c
-//! with P_c from the craw CR EOS.
+//!   f_c = v_A(E_c+P_c), with v_A = Bx/sqrt(rho), P_c = (gamma_cr-1)E_c
+//! with P_c from the CRAW CR EOS.
 //!
 //! Note: bxl and bxr may differ, but a jump in Bx across the interface breaks div B = 0.
 //! The solver keeps one face value of Bx per interface and does not correct the jump.
@@ -56,7 +56,8 @@ struct CRAWShockState {
 //! \brief read one side's inputs (suffix s = "l" or "r"), and set its CR flux
 
 CRAWShockState ReadShockState(ParameterInput *pin, const std::string &s,
-                              const CREOS_Data &creos) {
+                              const CREOS_Data &creos,
+                              MeshBlockPack *pmbp) {
   CRAWShockState st;
   st.rho  = pin->GetReal("problem", "rho" + s);
   st.pgas = pin->GetReal("problem", "pgas" + s);
@@ -69,11 +70,25 @@ CRAWShockState ReadShockState(ParameterInput *pin, const std::string &s,
   st.ewp  = pin->GetOrAddReal("problem", "ewp" + s, 0.0);
   st.ewm  = pin->GetOrAddReal("problem", "ewm" + s, 0.0);
 
-  // f_c = v_A (E_c + P_c), v_A = Bx/sqrt(rho) in Heaviside-Lorentz code units
-  // (the MHD solver's convention, where magnetic pressure is B^2/2)
+  // CR flux: module constant vA when enabled; otherwise local B/sqrt(rho).
+  craw::CosmicRayAW *pcraw = pmbp->pcraw;
   Real va = st.bx/std::sqrt(st.rho);
   Real Pc = creos.CRPressure(st.ec);
   st.fc = va*(st.ec + Pc);
+
+  // Constant-kappa mode initializes both wave families everywhere.  A disabled
+  // family or field-free state remains at the positive wave floor, never zero.
+  st.ewp = creos.wfloor;
+  st.ewm = creos.wfloor;
+  Real chi = pcraw->chi;
+  if (chi > 0.0) {
+    if (pcraw->kappa_plus_code > 0.0) {
+      st.ewp = fmax(1.0/(3.0*pcraw->kappa_plus_code*chi), creos.wfloor);
+    }
+    if (pcraw->kappa_minus_code > 0.0) {
+      st.ewm = fmax(1.0/(3.0*pcraw->kappa_minus_code*chi), creos.wfloor);
+    }
+  }
   return st;
 }
 
@@ -91,8 +106,8 @@ void ProblemGenerator::CRAWShockTube(ParameterInput *pin, const bool restart) {
 
   // per-side states. The CR flux is computed from each side's own state.
   const CREOS_Data &creos = pmbp->pcraw->pcreos->eos_data;
-  CRAWShockState sl = ReadShockState(pin, "l", creos);
-  CRAWShockState sr = ReadShockState(pin, "r", creos);
+  CRAWShockState sl = ReadShockState(pin, "l", creos, pmbp);
+  CRAWShockState sr = ReadShockState(pin, "r", creos, pmbp);
 
   // capture variables for the kernels
   auto &indcs = pmy_mesh_->mb_indcs;

@@ -54,18 +54,19 @@ dfloor    = 1.0e-8
 pfloor    = 1.0e-8
 
 <craw>
-v_max     = 1.0226
+v_max     = 0.00334
 lorentz   = 2.0
-ncr_sub   = 2
-rtol      = 1.0e-6
-efloor    = 1.0e-12
-wfloor    = 1.0e-12
+ncr_sub   = 20
+src_int   = exp
+rtol      = 1.0e-4
+efloor    = 1.0e-16
+wfloor    = 1.0e-16
 
 <problem>
 pgen_name = craw_gri
 vA        = 10.0
 rho       = 1.0
-T         = 1.0e4
+Pth       = 1.0e4
 vx        = 0.0
 ecB       = 2.0
 ewp       = 1.0e-6

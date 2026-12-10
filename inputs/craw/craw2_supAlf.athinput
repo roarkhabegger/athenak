@@ -55,9 +55,9 @@ dfloor    = 1.0e-16
 pfloor    = 1.0e-16
 
 <craw>
-v_max     = 0.00668 #0.00334
+v_max     = 0.00334
 lorentz   = 2.0
-ncr_sub   = 30
+ncr_sub   = 20
 src_int   = exp
 rtol      = 1.0e-4
 efloor    = 1.0e-16
@@ -70,7 +70,7 @@ rho       = 1.0
 Pth       = 1.0e4
 vx        = 0.0
 ecB       = 2.0
-ewp       = 2.5e-9 #1.0e-8
+ewp       = 1.0e-4
 ewm       = 0.0
 drift     = 4.0
 

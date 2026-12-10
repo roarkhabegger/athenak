@@ -84,12 +84,21 @@ void ProblemGenerator::CRAWGri(ParameterInput *pin, const bool restart) {
   Real ec = ecB*eB_cgs/pu->pressure_cgs();
   Real ewp = ewp_ratio*eB_cgs/pu->pressure_cgs();
   Real ewm = ewm_ratio*eB_cgs/pu->pressure_cgs();
-  // constant kappa (set in <craw>): the wave energies follow from 1/(3 kappa chi), with chi from
-  // the same field as the solvers, chi = chi_coef / B_gauss. Both waves get the same value.
-  if (pmbp->pcraw->kappa_code > 0.0) {
+  // constant kappa (set in <craw>): each wave family has its own prescribed energy.
+  // With kappa disabled, preserve the <problem>/ewp and <problem>/ewm initial ratios.
+  Real wfloor = pmbp->pcraw->pcreos->eos_data.wfloor;
+  if (pmbp->pcraw->kappa_plus_code > 0.0 || pmbp->pcraw->kappa_minus_code > 0.0) {
     Real chi_code = pmbp->pcraw->chi_coef/B_cgs;
-    ewp = 1.0/(3.0*pmbp->pcraw->kappa_code*chi_code);
-    ewm = ewp;
+    if (pmbp->pcraw->kappa_plus_code > 0.0 && chi_code > 0.0) {
+      ewp = fmax(1.0/(3.0*pmbp->pcraw->kappa_plus_code*chi_code), wfloor);
+    } else {
+      ewp = wfloor;
+    }
+    if (pmbp->pcraw->kappa_minus_code > 0.0 && chi_code > 0.0) {
+      ewm = fmax(1.0/(3.0*pmbp->pcraw->kappa_minus_code*chi_code), wfloor);
+    } else {
+      ewm = wfloor;
+    }
   }
   Real vA = vA_kms*pu->km_s();
   Real pc = (gamma_c - 1.0)*ec;

@@ -15,19 +15,22 @@
 //!   pgas - gas thermal pressure (default 1.0)
 //!
 //! CR background:
-//!   bkg  - uniform background CR energy density E_c (default 0.0)
-//!   bkgw - uniform background wave energy density E_+- (default 1.0e-6)
+//!   bkg  - uniform background CR pressure P_c (default 0.0)
+//!   bkgw - wave energy density as a fraction of local E_c (default 1.0e-6)
 //!
-//! CR impulse, selected by `impulse`, added to E_c on top of bkg:
+//! CR impulse, selected by `impulse`, added to P_c on top of bkg:
 //!   impulse = 0  none (uniform background only)
 //!   impulse = 1  Gaussian, amplitude `amp`, standard deviation `sigma`, centred at `x0`
 //!   impulse = 2  top hat, height `amp`, half-width `sigma`, centred at `x0`
 //!   x0    - centre of the impulse (default: domain midpoint)
-//!   amp   - peak height above bkg (default 1.0)
+//!   amp   - peak CR pressure above bkg (default 1.0)
 //!   sigma - Gaussian standard deviation, or top-hat half-width (required when impulse>0)
 //!
-//! The CR flux f_cr starts at zero in every cell. The wave energies start at bkgw on both
-//! branches.
+//! The CR flux starts in the streaming state, flowing down the local CR-pressure gradient.
+//! The wave energies start at bkgw times the local CR energy density on both branches.
+//!
+//! With a <units> block, bkg and amp are multiples of thermal pressure. bkgw
+//! is dimensionless and multiplies the local CR energy density E_c.
 
 #include <iostream>
 
@@ -74,15 +77,41 @@ void ProblemGenerator::CRAWGaussian(ParameterInput *pin, const bool restart) {
   Real by = pin->GetOrAddReal("problem", "By", 0.0);
   Real pgas = pin->GetOrAddReal("problem", "pgas", 1.0);
 
-  // CR background and impulse
   Real bkg = pin->GetOrAddReal("problem", "bkg", 0.0);
   Real bkgw = pin->GetOrAddReal("problem", "bkgw", 1.0e-6);
-  int impulse = pin->GetOrAddInteger("problem", "impulse", 1);
   Real amp = pin->GetOrAddReal("problem", "amp", 1.0);
+
+  if (pmbp->punit != nullptr) {
+    units::Units *pu = pmbp->punit;
+    Real proton_mass_g = 1.67262192e-24;
+    Real boltzmann_cgs = 1.380649e-16;
+    Real vA_kms = pin->GetOrAddReal("problem", "vA", 10.0);
+    Real rho_mp = pin->GetOrAddReal("problem", "rho", 1.0);
+    Real Pth_over_kB = pin->GetOrAddReal("problem", "Pth", 1.0e4);
+    Real vx_kms = pin->GetOrAddReal("problem", "vx", 0.0);
+
+    Real rho_cgs = rho_mp*proton_mass_g;
+    Real vA_cgs = vA_kms*1.0e5;
+    Real B_cgs = vA_cgs*std::sqrt(4.0*M_PI*rho_cgs);
+    Real eB_cgs = B_cgs*B_cgs/(8.0*M_PI);
+
+    Real Pth_cgs = Pth_over_kB*boltzmann_cgs;
+
+    rho = rho_cgs/pu->density_cgs();
+    pgas = Pth_cgs/pu->pressure_cgs();
+    vx = vx_kms*pu->km_s();
+    bx = B_cgs/std::sqrt(4.0*M_PI*pu->pressure_cgs());
+    by = 0.0;
+    bkg *= Pth_cgs/pu->pressure_cgs();
+    amp *= Pth_cgs/pu->pressure_cgs();
+  }
+
+  // CR impulse profile
   auto &mesh_size = pmy_mesh_->mesh_size;
   Real x0 = pin->GetOrAddReal("problem", "x0",
                               0.5*(mesh_size.x1min + mesh_size.x1max));
   Real sigma = 0.0;
+  int impulse = pin->GetOrAddInteger("problem", "impulse", 1);
   if (impulse != 0) {
     sigma = pin->GetReal("problem", "sigma");
   }
@@ -100,21 +129,62 @@ void ProblemGenerator::CRAWGaussian(ParameterInput *pin, const bool restart) {
   int &ks = indcs.ks; int &ke = indcs.ke;
   auto &size = pmbp->pmb->mb_size;
   auto &u0 = pmbp->pcraw->u0;
+  Real gamma_c = pmbp->pcraw->pcreos->eos_data.gamma_cr;
+  Real vA = bx/std::sqrt(rho);
+  Real kappa_plus = pmbp->pcraw->kappa_plus_code;
+  Real kappa_minus = pmbp->pcraw->kappa_minus_code;
+  Real kpar = 0.5*(kappa_plus+kappa_minus);
 
-  // CR: impulse on E_c, uniform background elsewhere, zero CR flux. Written on craw's u0 directly.
+  // Resolve constant-kappa wave prescriptions globally from the uniform field.
+  Real wfloor = pmbp->pcraw->pcreos->eos_data.wfloor;
+  Real Wplus = wfloor;
+  Real Wminus = wfloor;
+  if (pmbp->pcraw->kappa_plus_code > 0.0 || pmbp->pcraw->kappa_minus_code > 0.0) {
+    Real chi_code = 0.0;
+    if (pmbp->pcraw->has_units) {
+      units::Units *pu = pmbp->punit;
+      Real bcode = std::sqrt(bx*bx + by*by);
+      Real bcgs = bcode*std::sqrt(4.0*M_PI*pu->pressure_cgs());
+      if (bcgs > 0.0) chi_code = pmbp->pcraw->chi_coef/bcgs;
+    } else {
+      chi_code = pmbp->pcraw->chi;
+    }
+    if (pmbp->pcraw->kappa_plus_code > 0.0 && chi_code > 0.0) {
+      Wplus = fmax(1.0/(3.0*pmbp->pcraw->kappa_plus_code*chi_code), wfloor);
+    }
+    if (pmbp->pcraw->kappa_minus_code > 0.0 && chi_code > 0.0) {
+      Wminus = fmax(1.0/(3.0*pmbp->pcraw->kappa_minus_code*chi_code), wfloor);
+    }
+  }
+
+  // CR pressure profile P_c = bkg*P_th + amp*P_th*shape.
+  // Convert P_c to the evolved energy density E_c=P_c/(gamma_c-1).
   par_for("pgen_craw_cr", DevExeSpace(), 0, (pmbp->nmb_thispack-1), ks, ke, js, je,
   is, ie,
   KOKKOS_LAMBDA(int m, int k, int j, int i) {
     Real &x1min = size.d_view(m).x1min;
     Real &x1max = size.d_view(m).x1max;
     int nx1 = indcs.nx1;
+    Real dx = (x1max-x1min)/nx1;
     Real x = CellCenterX(i-is, nx1, x1min, x1max);
 
-    Real Ec = bkg + CRAWImpulseProfile(impulse, x, x0, amp, sigma);
-    Real Eap = bkgw, Eam = bkgw;
+    Real Pc = bkg + CRAWImpulseProfile(impulse, x, x0, amp, sigma);
+    Real Pc_left = bkg + CRAWImpulseProfile(impulse, x-dx, x0, amp, sigma);
+    Real Pc_right = bkg + CRAWImpulseProfile(impulse, x+dx, x0, amp, sigma);
+    Real dPc_dx = (Pc_right-Pc_left)/(2.0*dx);
+    Real Ec = Pc/(gamma_c-1.0);
+
+    // Streaming down the CR-pressure gradient: odd about the peak.
+    Real sign_grad = (dPc_dx > 0.0) ? 1.0 : ((dPc_dx < 0.0) ? -1.0 : 0.0);
+    Real fc = -vA*(Ec+Pc)*sign_grad;
+
+    Real Eap = fmax(bkgw*Ec, wfloor);
+    Real Eam = fmax(bkgw*Ec, wfloor);
+    if (pmbp->pcraw->kappa_plus_code > 0.0) Eap = Wplus;
+    if (pmbp->pcraw->kappa_minus_code > 0.0) Eam = Wminus;
 
     u0(m,craw::ICRE,k,j,i) = Ec;
-    u0(m,craw::ICRF,k,j,i) = 0.0;
+    u0(m,craw::ICRF,k,j,i) = fc;
     u0(m,craw::IAWP,k,j,i) = Eap;
     u0(m,craw::IAWM,k,j,i) = Eam;
   });

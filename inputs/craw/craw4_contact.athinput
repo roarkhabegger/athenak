@@ -12,7 +12,7 @@ basename  = craw4_contact
 
 <mesh>
 nghost    = 3
-nx1       = 64
+nx1       = 32
 x1min     = -0.5
 x1max     = 0.5
 ix1_bc    = outflow
@@ -31,7 +31,7 @@ ix3_bc    = periodic
 ox3_bc    = periodic
 
 <meshblock>
-nx1       = 64
+nx1       = 32
 nx2       = 1
 nx3       = 1
 
@@ -52,14 +52,16 @@ dfloor    = 1.0e-8
 pfloor    = 1.0e-8
 
 <craw>
-v_max     = 10
+v_max     = 10.0
 lorentz   = 2.0
-ncr_sub   = 2
-rtol      = 1.0e-2
-efloor    = 1.0e-12
-wfloor    = 1.0e-12
+ncr_sub   = 20
+src_int   = exp
+rtol      = 1.0e-4
+efloor    = 1.0e-16
+wfloor    = 1.0e-16
 chi       = 2.4e7
 alpha     = 7.8e2
+
 
 <problem>
 pgen_name = craw_shock_tube

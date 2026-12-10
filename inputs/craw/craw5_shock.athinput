@@ -1,0 +1,105 @@
+# craw test 5: CR/thermal shock tube in code units.
+# Interface at x1 = 0; rho = 1 and u = 0 on both sides.
+# Bx = 1e-13 on both sides, By = 0, Pth = 1 on both sides.
+# Left: Pc = 1. Right: Pc = 1/3.
+# CR drift is set by the craw shock-tube generator as f_c = v_A (E_c + P_c).
+
+<comment>
+problem   = craw CR/thermal shock tube (test 5)
+
+<job>
+basename  = craw5_shock
+
+<mesh>
+ghost     = 3
+nx1       = 1024
+x1min     = -5.0
+x1max     = 5.0
+ix1_bc    = outflow
+ox1_bc    = outflow
+
+nx2       = 1
+x2min     = 0.0
+x2max     = 1.0
+ix2_bc    = periodic
+ox2_bc    = periodic
+
+nx3       = 1
+x3min     = 0.0
+x3max     = 1.0
+ix3_bc    = periodic
+ox3_bc    = periodic
+
+<meshblock>
+nx1       = 1024
+nx2       = 1
+nx3       = 1
+nghost    = 3
+
+<time>
+evolution  = dynamic
+integrator = rk2
+cfl_number = 0.3
+nlim       = -1
+tlim       = 2.0
+ndiag      = 1
+
+<mhd>
+eos       = ideal
+gamma     = 1.6666666667
+reconstruct = plm
+rsolver   = hlld
+dfloor    = 1.0e-8
+pfloor    = 1.0e-8
+
+<craw>
+v_max     = 10.0
+lorentz   = 2.0
+ncr_sub   = 20
+src_int   = exp
+rtol      = 1.0e-4
+efloor    = 1.0e-16
+wfloor    = 1.0e-16
+chi       = 2.4e7
+alpha     = 7.8e2
+kappa       = 0.00333333333
+
+<problem>
+pgen_name = craw_shock_tube
+xshock    = 0.0
+rhol      = 1.0
+rhor      = 1.0
+vxl       = 0.0
+vxr       = 0.0
+pgasl     = 1.0
+pgasr     = 1.0
+bxl       = 0.75
+bxr       = 0.75
+byl       = 0.0
+byr       = 0.0
+pcl       = 1.0
+pcr       = 0.3333333333333333
+ewpl      = 0.0
+ewpr      = 0.0
+ewml      = 0.0
+ewmr      = 0.0
+
+<output1>
+file_type = hst
+dcycle    = 1
+data_format = %12.12e
+
+<output2>
+file_type = tab
+variable  = mhd_w
+dt        = 0.1
+
+<output3>
+file_type = tab
+variable  = craw_u
+dt        = 0.1
+
+<output4>
+file_type = tab
+variable  = mhd_bcc
+dt        = 0.1

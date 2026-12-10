@@ -73,7 +73,8 @@ class CosmicRayAW {
   // source-term error tolerance: absolute part is the slot's floor (efloor, wfloor), relative
   // part is rtol (default 1e-2)
   Real rtol;
-  Real kappa_code;          // constant-kappa mode when > 0: E_+- = 1/(3 kappa chi) set, not integrated
+  Real kappa_plus_code;     // constant-kappa mode for E_+: prescribed value 1/(3 kappa_plus chi)
+  Real kappa_minus_code;    // constant-kappa mode for E_-: prescribed value 1/(3 kappa_minus chi)
   bool src_exp;             // source integrator: true = exponential predictor/corrector (src_int = exp)
   CREOS *pcreos;            // CR equation of state: pressures and floors (owns the floors)
   Real m_cr;                // CR particle mass (g), default proton mass
